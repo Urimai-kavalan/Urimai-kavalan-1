@@ -46,27 +46,28 @@ enum ReviewDecision {
 }
 
 model User {
-  id             String    @id @default(uuid())
-  phoneNumber    String    @unique // Used for primary auth
-  passwordHash   String?   // Null for OTP only accounts
-  role           Role      @default(CITIZEN)
-  isActive       Boolean   @default(true)
-  districtId     String?
-  languagePref   String    @default("ta")
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id           String   @id @default(uuid())
+  phoneNumber  String   @unique
+  passwordHash String?
+  role         Role     @default(CITIZEN)
+  isActive     Boolean  @default(true)
+  districtId   String?
+  languagePref String   @default("ta")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   // Relationships
-  casesAsFamily  Case[]    @relation("FamilyCases")
-  casesAsLawyer  Case[]    @relation("LawyerCases")
-  events         CaseEvent[]
-  notifications  Notification[]
-  reviewedAssessments EligibilityAssessment[] @relation("AssessmentReviewer")
+  casesAsFamily        Case[]                  @relation("FamilyCases")
+  casesAsLawyer        Case[]                  @relation("LawyerCases")
+  events               CaseEvent[]
+  notifications        Notification[]
+  reviewedAssessments  EligibilityAssessment[] @relation("AssessmentReviewer")
+  reviewedLegalSources LegalSource[]           @relation("LegalSourceReviewer")
 }
 
 model Case {
   id                 String     @id @default(uuid())
-  cnrNumber          String?    // Optional until verified
+  cnrNumber          String?
   firNumber          String?
   policeStation      String
   districtId         String
@@ -80,10 +81,10 @@ model Case {
   updatedAt          DateTime   @updatedAt
 
   // Relationships
-  accused            Accused?
-  assessments        EligibilityAssessment[]
-  documents          Document[]
-  events             CaseEvent[]
+  accused     Accused?
+  assessments EligibilityAssessment[]
+  documents   Document[]
+  events      CaseEvent[]
 }
 
 model Accused {
@@ -91,10 +92,10 @@ model Accused {
   caseId              String    @unique
   caseRecord          Case      @relation(fields: [caseId], references: [id])
   name                String
-  custodyStartDate    DateTime? // date of arrest / start of custody
-  isFirstTimeOffender Boolean?  // null = unknown
+  custodyStartDate    DateTime?
+  isFirstTimeOffender Boolean?
   otherPendingCases   Boolean   @default(false)
-  dataVerified        Boolean   @default(false) // true only after a PLV/lawyer confirms the facts
+  dataVerified        Boolean   @default(false)
   offences            Offence[]
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
@@ -105,7 +106,7 @@ model Offence {
   accusedId                 String
   accused                   Accused  @relation(fields: [accusedId], references: [id], onDelete: Cascade)
   act                       LawAct
-  section                   String   // e.g. "303(2)"
+  section                   String
   isBailable                Boolean?
   maxSentenceYears          Float?
   punishableWithDeathOrLife Boolean  @default(false)
@@ -116,46 +117,91 @@ model EligibilityAssessment {
   caseId          String
   caseRecord      Case            @relation(fields: [caseId], references: [id])
   rulesetVersion  String
-  overall         String          // the engine's overall result
-  result          Json            // full engine output
-  inputSnapshot   Json            // the facts the engine used
+  overall         String
+  result          Json
+  inputSnapshot   Json
   createdAt       DateTime        @default(now())
   reviewerId      String?
   reviewer        User?           @relation("AssessmentReviewer", fields: [reviewerId], references: [id])
   reviewDecision  ReviewDecision?
   reviewedAt      DateTime?
   reviewNote      String?
-  overrideOverall String?         // the reviewer's result when they disagree
+  overrideOverall String?
 }
 
 model Document {
-  id                String   @id @default(uuid())
-  caseId            String
-  caseRecord        Case     @relation(fields: [caseId], references: [id])
-  documentType      String   // FIR, RemandOrder, BailOrder
-  fileUrl           String   // Path in secure storage
-  isVerified        Boolean  @default(false)
-  ocrConfidence     Float?
-  uploadedAt        DateTime @default(now())
+  id            String   @id @default(uuid())
+  caseId        String
+  caseRecord    Case     @relation(fields: [caseId], references: [id])
+  documentType  String
+  fileUrl       String
+  isVerified    Boolean  @default(false)
+  ocrConfidence Float?
+  uploadedAt    DateTime @default(now())
 }
 
 model CaseEvent {
-  id          String   @id @default(uuid())
-  caseId      String
-  caseRecord  Case     @relation(fields: [caseId], references: [id])
-  eventType   String   // e.g., STATUS_CHANGE, DOC_UPLOAD, AI_OVERRIDE
-  actorId     String
-  actor       User     @relation(fields: [actorId], references: [id])
-  details     Json?    // Flexible metadata
-  createdAt   DateTime @default(now())
+  id         String   @id @default(uuid())
+  caseId     String
+  caseRecord Case     @relation(fields: [caseId], references: [id])
+  eventType  String
+  actorId    String
+  actor      User     @relation(fields: [actorId], references: [id])
+  details    Json?
+  createdAt  DateTime @default(now())
 }
 
-model Notification {
-  id          String   @id @default(uuid())
-  userId      String
-  user        User     @relation(fields: [userId], references: [id])
-  title       String
-  message     String
-  status      NotificationStatus @default(UNREAD)
-  createdAt   DateTime @default(now())
+model Notification{
+  id        String             @id @default(uuid())
+  userId    String
+  user      User               @relation(fields: [userId], references: [id])
+  title     String
+  message   String
+  status    NotificationStatus @default(UNREAD)
+  createdAt DateTime           @default(now())
+}
+enum LegalSourceReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model LegalSource {
+  reviewStatus LegalSourceReviewStatus @default(PENDING)
+  id            String    @id @default(cuid())
+  title         String
+  authority     String
+  actName       String?
+  jurisdiction  String    @default("India")
+  officialUrl   String?
+  language      String    @default("en")
+  effectiveFrom DateTime?
+  effectiveTo   DateTime?
+  verified      Boolean   @default(false)
+
+  // Source version and human verification metadata
+  version          String    @default("1.0")
+  verifiedBy       String?
+  reviewer         User?     @relation("LegalSourceReviewer", fields: [verifiedBy], references: [id])
+  verifiedAt       DateTime?
+  verificationNote String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  chunks LegalChunk[]
+}
+
+model LegalChunk {
+  id         String   @id @default(cuid())
+  sourceId   String
+  chunkIndex Int
+  content    String   @db.Text
+  embedding  Unsupported("vector(768)")?
+  createdAt  DateTime @default(now())
+
+  source LegalSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceId, chunkIndex])
+  @@index([sourceId])
 }

@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:pg15
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -22,9 +22,14 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL}
       JWT_SECRET: ${JWT_SECRET}
+      AI_API_KEY: ${AI_API_KEY}
+      AI_PROVIDER: ${AI_PROVIDER}
       PORT: 4000
+      DOCUMENT_STORAGE_DIR: /app/apps/api/storage/documents
     ports:
       - "4000:4000"
+    volumes:
+      - documents_data:/app/apps/api/storage/documents
     depends_on:
       db:
         condition: service_healthy
@@ -42,3 +47,4 @@ services:
 
 volumes:
   postgres_data:
+  documents_data:

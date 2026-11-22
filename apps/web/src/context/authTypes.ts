@@ -2,6 +2,9 @@ export interface User {
   id: string;
   phoneNumber: string;
   role: string;
+  districtId?: string | null;
+  languagePref?: string;
+  createdAt?: string;
 }
 
 export interface AuthContextType {

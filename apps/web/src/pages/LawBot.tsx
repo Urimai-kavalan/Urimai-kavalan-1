@@ -11,6 +11,41 @@ interface Message {
   citation?: string;
 }
 
+/**
+ * Detect answers where the AI indicates that the available
+ * legal sources cannot support the requested information.
+ *
+ * Citations must not be displayed alongside these responses.
+ */
+const isAbstentionResponse = (content: string): boolean => {
+  const normalized = content.trim().toLowerCase();
+
+  const abstentionPatterns = [
+    /could not find a verified answer/,
+    /couldn't find a verified answer/,
+    /could not find a verified legal source/,
+    /couldn't find a verified legal source/,
+
+    /available.{0,50}legal sources?.{0,100}(do not|does not|don't|doesn't).{0,80}(contain|support|provide)/,
+
+    /available sources?.{0,100}(do not|does not|don't|doesn't).{0,80}(contain|support|provide)/,
+
+    /provided sources?.{0,100}(do not|does not|don't|doesn't).{0,80}(contain|support|provide)/,
+
+    /supplied sources?.{0,100}(do not|does not|don't|doesn't).{0,80}(contain|support|provide)/,
+
+    /insufficient information.{0,100}(legal sources?|provided sources?)/,
+
+    /sources?.{0,100}(are|is) not sufficient to answer/,
+
+    /எங்கள் சட்ட ஆதாரங்களில்.*சரிபார்க்கப்பட்ட பதில்/
+  ];
+
+  return abstentionPatterns.some(pattern =>
+    pattern.test(normalized)
+  );
+};
+
 export const LawBot: React.FC = () => {
   const { t, lang } = useLanguage();
 
@@ -18,7 +53,8 @@ export const LawBot: React.FC = () => {
     {
       id: 'welcome',
       role: 'assistant',
-      content: t('lawbot.greeting') ||
+      content:
+        t('lawbot.greeting') ||
         'Hello, I am the AI Legal Assistant. How can I help you understand your rights today?'
     }
   ]);
@@ -28,14 +64,15 @@ export const LawBot: React.FC = () => {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Update the welcome message whenever the language changes
+  // Update the welcome message whenever the language changes.
   useEffect(() => {
     setMessages(prev =>
       prev.map(msg =>
         msg.id === 'welcome'
           ? {
               ...msg,
-              content: t('lawbot.greeting') ||
+              content:
+                t('lawbot.greeting') ||
                 'Hello, I am the AI Legal Assistant. How can I help you understand your rights today?'
             }
           : msg
@@ -43,16 +80,18 @@ export const LawBot: React.FC = () => {
     );
   }, [lang, t]);
 
-  // Scroll to the latest message
+  // Scroll to the latest message.
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView({
+      behavior: 'smooth'
+    });
   };
 
   useEffect(() => {
     scrollToBottom();
   }, [messages, isLoading]);
 
-  // Send message to AI backend
+  // Send message to AI backend.
   const handleSend = async () => {
     if (!input.trim() || isLoading) return;
 
@@ -77,25 +116,39 @@ export const LawBot: React.FC = () => {
 
       const aiResponse = data.response;
 
+      const responseText =
+        typeof aiResponse?.text === 'string'
+          ? aiResponse.text
+          : 'Sorry, I could not process the response. Please try again.';
+
+      const isAbstention = isAbstentionResponse(responseText);
+
       setMessages(prev => [
         ...prev,
         {
           id: (Date.now() + 1).toString(),
           role: 'assistant',
-          content: aiResponse.text,
-          isSafe: aiResponse.isSafe,
-          citation: aiResponse.citation
+          content: responseText,
+          isSafe: aiResponse?.isSafe,
+
+          // Never attach citations to an abstention response.
+          citation: isAbstention
+            ? undefined
+            : aiResponse?.citation
         }
       ]);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const errorMessage =
+        err instanceof Error
+          ? err.message
+          : 'Sorry, I encountered an error while processing your request. Please try again.';
+
       setMessages(prev => [
         ...prev,
         {
           id: (Date.now() + 1).toString(),
           role: 'assistant',
-          content:
-            err.message ||
-            'Sorry, I encountered an error while processing your request. Please try again.',
+          content: errorMessage,
           isSafe: false
         }
       ]);
@@ -142,7 +195,9 @@ export const LawBot: React.FC = () => {
           <div
             key={msg.id}
             className={`flex ${
-              msg.role === 'user' ? 'justify-end' : 'justify-start'
+              msg.role === 'user'
+                ? 'justify-end'
+                : 'justify-start'
             }`}
           >
             <div
@@ -156,16 +211,18 @@ export const LawBot: React.FC = () => {
                 {msg.content}
               </p>
 
-              {/* Citation */}
-              {msg.role === 'assistant' && msg.citation && (
-                <div className="mt-3 pt-3 border-t border-gray-100 flex items-center gap-1 text-xs text-primary font-medium">
-                  <Info size={14} />
+              {/* Approved source reference */}
+              {msg.role === 'assistant' &&
+                msg.citation &&
+                !isAbstentionResponse(msg.content) && (
+                  <div className="mt-3 pt-3 border-t border-gray-100 flex items-center gap-1 text-xs text-primary font-medium">
+                    <Info size={14} />
 
-                  <span>
-                    Draft reference, not yet reviewed by a lawyer: {msg.citation}
-                  </span>
-                </div>
-              )}
+                    <span>
+                      Approved legal source reference: {msg.citation}
+                    </span>
+                  </div>
+                )}
             </div>
           </div>
         ))}

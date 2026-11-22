@@ -39,7 +39,7 @@ interface CaseRow {
   assessments?: Assessment[];
 }
 
-const REVIEWER_ROLES = ['PLV', 'LAWYER', 'SYS_ADMIN'];
+const REVIEWER_ROLES = ['PLV', 'LAWYER','LEGAL_REVIEWER', 'SYS_ADMIN'];
 
 const OVERALL_LABEL: Record<Overall, string> = {
   ELIGIBLE_NOW: 'May be eligible now',
