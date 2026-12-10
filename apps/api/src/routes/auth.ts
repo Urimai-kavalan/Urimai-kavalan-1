@@ -72,8 +72,8 @@ router.post(
   }
 );
 
-// Citizen self-registration
-// The role is always CITIZEN and cannot be selected by the caller.
+// Citizen self-registration.
+// Public users cannot assign their own role or account district.
 router.post(
   '/register',
   validateRequest(registerSchema),
@@ -82,7 +82,6 @@ router.post(
       const {
         phoneNumber,
         password,
-        districtId,
         languagePref
       } = req.body;
 
@@ -103,7 +102,7 @@ router.post(
           phoneNumber,
           passwordHash,
           role: 'CITIZEN',
-          districtId,
+          districtId: null,
           languagePref
         }
       });
@@ -126,7 +125,7 @@ router.post(
         }
       });
     } catch (error: any) {
-      // Handle duplicate registration
+      // Handle duplicate registration.
       if (error?.code === 'P2002') {
         return res.status(409).json({
           error: 'This phone number is already registered'

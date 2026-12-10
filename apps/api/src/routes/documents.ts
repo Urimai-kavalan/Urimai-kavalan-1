@@ -11,7 +11,7 @@ import { prisma } from '../db/prisma';
 
 const router = Router();
 
-const REVIEWERS : Role [] = [
+const REVIEWERS: Role[] = [
   Role.PLV,
   Role.LAWYER,
   Role.SYS_ADMIN,
@@ -21,12 +21,65 @@ const STORAGE_DIR =
   process.env.DOCUMENT_STORAGE_DIR ||
   path.resolve(process.cwd(), 'storage', 'documents');
 
+const allowedExtensions = ['.pdf', '.jpg', '.jpeg', '.png'];
+
 const getParam = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value[0] : value ?? '';
 
-const allowedExtensions = ['.pdf', '.jpg', '.jpeg', '.png'];
+/**
+ * Checks whether a user can access a case's documents.
+ *
+ * CITIZEN/FAMILY: only their own cases.
+ * LAWYER: only cases assigned to them.
+ * PLV: cases in their district.
+ * SYS_ADMIN: all cases.
+ */
+const canAccessCase = async (
+  caseId: string,
+  user: NonNullable<AuthenticatedRequest['user']>
+): Promise<boolean> => {
+  const caseRecord = await prisma.case.findUnique({
+    where: { id: caseId },
+    select: {
+      id: true,
+      familyId: true,
+      districtId: true,
+      assignedLawyerId: true,
+    },
+  });
 
-// Check that the user owns the case or is an authorized reviewer.
+  if (!caseRecord) {
+    return false;
+  }
+
+  if (user.role === Role.SYS_ADMIN) {
+    return true;
+  }
+
+  if (
+    (user.role === Role.CITIZEN || user.role === Role.FAMILY) &&
+    caseRecord.familyId === user.userId
+  ) {
+    return true;
+  }
+
+  if (user.role === Role.LAWYER) {
+    return caseRecord.assignedLawyerId === user.userId;
+  }
+
+  if (user.role === Role.PLV) {
+    return (
+      !!user.districtId &&
+      user.districtId === caseRecord.districtId
+    );
+  }
+
+  return false;
+};
+
+/**
+ * Middleware for case document listing and uploads.
+ */
 const authorizeCase = async (
   req: AuthenticatedRequest,
   res: Response,
@@ -38,42 +91,52 @@ const authorizeCase = async (
 
     const caseRecord = await prisma.case.findUnique({
       where: { id: caseId },
-      select: {
-        id: true,
-        familyId: true,
-        districtId: true,
-      },
+      select: { id: true },
     });
 
     if (!caseRecord) {
-      return res.status(404).json({ error: 'Case not found' });
+      return res.status(404).json({
+        error: 'Case not found',
+      });
     }
 
-    const isOwner =
-      (user.role === Role.CITIZEN || user.role === Role.FAMILY) &&
-      caseRecord.familyId === user.userId;
+    const authorized = await canAccessCase(caseId, user);
 
-    const isReviewer = REVIEWERS.includes(user.role as Role);
-
-    const hasReviewerAccess =
-      user.role === Role.SYS_ADMIN ||
-      (isReviewer &&
-        !!user.districtId &&
-        user.districtId === caseRecord.districtId);
-
-    if (!isOwner && !hasReviewerAccess) {
+    if (!authorized) {
       return res.status(403).json({
         error: 'You are not authorized to access this case',
       });
     }
 
-    next();
+    return next();
   } catch (error) {
-    next(error);
+    return next(error);
   }
 };
 
-// Verify actual file signatures.
+/**
+ * Lawyers can view and download assigned-case documents,
+ * but cannot upload documents.
+ *
+ * Reject before multer processes the uploaded file.
+ */
+const preventLawyerUpload = (
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+) => {
+  if (req.user?.role === Role.LAWYER) {
+    return res.status(403).json({
+      error: 'Lawyers cannot upload documents',
+    });
+  }
+
+  return next();
+};
+
+/**
+ * Verify actual file signatures.
+ */
 const verifyFileSignature = async (
   filePath: string,
   extension: string
@@ -93,7 +156,10 @@ const verifyFileSignature = async (
       return (
         signature.length >= 8 &&
         signature.subarray(0, 8).equals(
-          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+          Buffer.from([
+            0x89, 0x50, 0x4e, 0x47,
+            0x0d, 0x0a, 0x1a, 0x0a,
+          ])
         )
       );
     }
@@ -113,20 +179,36 @@ const verifyFileSignature = async (
   }
 };
 
-// Upload one document.
+/**
+ * Upload one document.
+ *
+ * Allowed:
+ * - CITIZEN / FAMILY: their own cases
+ * - PLV: cases in their district
+ * - SYS_ADMIN: all cases
+ *
+ * LAWYER uploads are explicitly blocked.
+ */
 router.post(
   '/:caseId',
   requireAuth,
+  preventLawyerUpload,
   authorizeCase,
   uploadDocument.single('file'),
-  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
     let filePath: string | undefined;
 
     try {
       const file = req.file;
 
       if (!file) {
-        return res.status(400).json({ error: 'Document file is required' });
+        return res.status(400).json({
+          error: 'Document file is required',
+        });
       }
 
       filePath = file.path;
@@ -135,7 +217,10 @@ router.post(
 
       if (!allowedExtensions.includes(extension)) {
         await fs.promises.unlink(filePath);
-        return res.status(400).json({ error: 'Unsupported document format' });
+
+        return res.status(400).json({
+          error: 'Unsupported document format',
+        });
       }
 
       const signatureValid = await verifyFileSignature(
@@ -145,6 +230,7 @@ router.post(
 
       if (!signatureValid) {
         await fs.promises.unlink(filePath);
+
         return res.status(400).json({
           error: 'File content does not match the declared file type',
         });
@@ -154,11 +240,12 @@ router.post(
       const documentType = req.body.documentType?.trim();
 
       if (
-        !documentType ||
         typeof documentType !== 'string' ||
+        !documentType ||
         documentType.length > 100
       ) {
         await fs.promises.unlink(filePath);
+
         return res.status(400).json({
           error: 'A valid document type is required',
         });
@@ -195,21 +282,32 @@ router.post(
       if (filePath) {
         await fs.promises.unlink(filePath).catch(() => undefined);
       }
-      next(error);
+
+      return next(error);
     }
   }
 );
 
-// List documents belonging to an authorized case.
+/**
+ * List documents belonging to an authorized case.
+ */
 router.get(
   '/:caseId',
   requireAuth,
   authorizeCase,
-  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
     try {
       const documents = await prisma.document.findMany({
-        where: { caseId: getParam(req.params.caseId) },
-        orderBy: { uploadedAt: 'desc' },
+        where: {
+          caseId: getParam(req.params.caseId),
+        },
+        orderBy: {
+          uploadedAt: 'desc',
+        },
         select: {
           id: true,
           caseId: true,
@@ -222,24 +320,45 @@ router.get(
 
       return res.json({ documents });
     } catch (error) {
-      next(error);
+      return next(error);
     }
   }
 );
 
-// Download a document after checking access to its associated case.
-router.get(
-  '/:documentId/download',
+/**
+ * Verify a document.
+ *
+ * Only PLV and SYS_ADMIN can verify documents.
+ * PLV is restricted to their own district.
+ */
+router.post(
+  '/:documentId/verify',
   requireAuth,
-  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
     try {
+      const user = req.user!;
+
+      if (
+        user.role !== Role.PLV &&
+        user.role !== Role.SYS_ADMIN
+      ) {
+        return res.status(403).json({
+          error: 'Only PLV or SYS_ADMIN can verify documents',
+        });
+      }
+
       const document = await prisma.document.findFirst({
-        where: { id: getParam(req.params.documentId) },
+        where: {
+          id: getParam(req.params.documentId),
+        },
         include: {
           caseRecord: {
             select: {
               id: true,
-              familyId: true,
               districtId: true,
             },
           },
@@ -247,23 +366,142 @@ router.get(
       });
 
       if (!document) {
-        return res.status(404).json({ error: 'Document not found' });
+        return res.status(404).json({
+          error: 'Document not found',
+        });
+      }
+      if (document.isVerified) {
+  return res.status(409).json({
+    error: 'Document is already verified',
+  });
+}
+
+      if (
+        user.role === Role.PLV &&
+        (
+          !user.districtId ||
+          user.districtId !== document.caseRecord.districtId
+        )
+      ) {
+        return res.status(403).json({
+          error: 'You are not authorized to verify this document',
+        });
+      }
+
+      const verifiedDocument = await prisma.$transaction(async (tx) => {
+        // Conditional update prevents two reviewers verifying simultaneously.
+        const result = await tx.document.updateMany({
+          where: {
+            id: document.id,
+            isVerified: false,
+          },
+          data: {
+            isVerified: true,
+          },
+        });
+
+        if (result.count === 0) {
+          return null;
+        }
+
+        const updated = await tx.document.update({
+          where: {
+            id: document.id,
+          },
+          data: {
+            isVerified: true,
+          },
+        });
+
+        await tx.caseEvent.create({
+          data: {
+            caseId: document.caseId,
+            eventType: 'DOC_VERIFY',
+            actorId: user.userId,
+            details: {
+              documentId: document.id,
+              documentType: document.documentType,
+              action: 'VERIFIED',
+            },
+          },
+        });
+
+        return updated;
+      });
+
+      if (!verifiedDocument) {
+        return res.status(409).json({
+          error: 'Document is already verified',
+        });
+      }
+
+      return res.json({
+        message: 'Document verified successfully',
+        document: verifiedDocument,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+);
+
+/**
+ * Download a document after checking access to its associated case.
+ */
+router.get(
+  '/:documentId/download',
+  requireAuth,
+  async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
+    try {
+      const document = await prisma.document.findFirst({
+        where: {
+          id: getParam(req.params.documentId),
+        },
+        include: {
+          caseRecord: {
+            select: {
+              id: true,
+              familyId: true,
+              districtId: true,
+              assignedLawyerId: true,
+            },
+          },
+        },
+      });
+
+      if (!document) {
+        return res.status(404).json({
+          error: 'Document not found',
+        });
       }
 
       const user = req.user!;
+
       const isOwner =
         (user.role === Role.CITIZEN || user.role === Role.FAMILY) &&
         document.caseRecord.familyId === user.userId;
 
-      const isReviewer = REVIEWERS.includes(user.role as Role);
+      const isAssignedLawyer =
+        user.role === Role.LAWYER &&
+        document.caseRecord.assignedLawyerId === user.userId;
 
-      const hasReviewerAccess =
-        user.role === Role.SYS_ADMIN ||
-        (isReviewer &&
-          !!user.districtId &&
-          user.districtId === document.caseRecord.districtId);
+      const isPLV =
+        user.role === Role.PLV &&
+        !!user.districtId &&
+        user.districtId === document.caseRecord.districtId;
 
-      if (!isOwner && !hasReviewerAccess) {
+      const isAdmin = user.role === Role.SYS_ADMIN;
+
+      if (
+        !isOwner &&
+        !isAssignedLawyer &&
+        !isPLV &&
+        !isAdmin
+      ) {
         return res.status(403).json({
           error: 'You are not authorized to access this document',
         });
@@ -272,13 +510,18 @@ router.get(
       const filename = path.basename(document.fileUrl);
 
       if (filename !== document.fileUrl) {
-        return res.status(400).json({ error: 'Invalid storage reference' });
+        return res.status(400).json({
+          error: 'Invalid storage reference',
+        });
       }
 
-      const filePath = path.resolve(STORAGE_DIR, filename);
+      const resolvedStorageDir = path.resolve(STORAGE_DIR);
+      const filePath = path.resolve(resolvedStorageDir, filename);
 
-      if (path.dirname(filePath) !== path.resolve(STORAGE_DIR)) {
-        return res.status(400).json({ error: 'Invalid storage reference' });
+      if (path.dirname(filePath) !== resolvedStorageDir) {
+        return res.status(400).json({
+          error: 'Invalid storage reference',
+        });
       }
 
       await fs.promises.access(filePath, fs.constants.R_OK);
@@ -293,9 +536,12 @@ router.get(
       });
     } catch (error: any) {
       if (error.code === 'ENOENT') {
-        return res.status(404).json({ error: 'Stored document not found' });
+        return res.status(404).json({
+          error: 'Stored document not found',
+        });
       }
-      next(error);
+
+      return next(error);
     }
   }
 );

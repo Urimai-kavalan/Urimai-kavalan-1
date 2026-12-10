@@ -19,11 +19,31 @@ import { JwtPayload } from '../utils/auth';
 
 const router = Router();
 
-// Legal Reviewers are intentionally excluded.
-// They will receive a separate disagreement-review endpoint.
+const CASE_CREATORS = [
+  Role.CITIZEN,
+  Role.FAMILY
+]
+
+const ASSESSMENT_GENERATORS = [
+  Role.PLV,
+  Role.SYS_ADMIN
+];
+
 const REVIEWERS = [
   Role.PLV,
   Role.LAWYER,
+  Role.SYS_ADMIN
+];
+
+// Only PLV and System Admin can view district-wide cases.
+const DISTRICT_CASE_VIEWERS = [
+  Role.PLV,
+  Role.SYS_ADMIN
+];
+
+// Only PLV and System Admin can verify accused data.
+const DATA_VERIFIERS = [
+  Role.PLV,
   Role.SYS_ADMIN
 ];
 
@@ -36,7 +56,7 @@ const param = (
 
 const caseScope = (
   user: JwtPayload
-): { districtId?: string } | null => {
+): Prisma.CaseWhereInput | null => {
   if (user.role === Role.SYS_ADMIN) {
     return {};
   }
@@ -44,6 +64,27 @@ const caseScope = (
   return user.districtId
     ? { districtId: user.districtId }
     : null;
+};
+
+// Lawyers must also own the case assignment.
+// PLV retains district-level access; System Admin retains global access.
+const reviewerCaseScope = (
+  user: JwtPayload
+): Prisma.CaseWhereInput | null => {
+  const scope = caseScope(user);
+
+  if (!scope) {
+    return null;
+  }
+
+  if (user.role === Role.LAWYER) {
+    return {
+      ...scope,
+      assignedLawyerId: user.userId
+    };
+  }
+
+  return scope;
 };
 
 const NO_DISTRICT = {
@@ -94,6 +135,7 @@ router.get(
 router.post(
   '/',
   requireAuth,
+  requireRole(CASE_CREATORS),
   validateRequest(caseIntakeSchema),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
@@ -161,12 +203,11 @@ router.post(
   }
 );
 
-// Get cases in the reviewer's district.
-// System Admin can see cases across districts.
+// District-wide case list: PLV and System Admin only.
 router.get(
   '/',
   requireAuth,
-  requireRole(REVIEWERS),
+  requireRole(DISTRICT_CASE_VIEWERS),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const scope = caseScope(req.user!);
@@ -182,6 +223,23 @@ router.get(
             select: {
               id: true,
               phoneNumber: true
+            }
+          },
+          assignedLawyer: {
+            select: {
+              id: true,
+              phoneNumber: true
+            }
+          },
+          documents: {
+            select: {
+              id: true,
+              documentType: true,
+              isVerified: true,
+              uploadedAt: true
+            },
+            orderBy: {
+              uploadedAt: 'desc'
             }
           },
           accused: {
@@ -203,7 +261,7 @@ router.get(
 
       return res.json({ cases });
     } catch (error) {
-      console.error('Error fetching all cases:', error);
+      console.error('Error fetching district cases:', error);
 
       return res.status(500).json({
         error: 'Internal server error'
@@ -212,19 +270,19 @@ router.get(
   }
 );
 
-// Run the draft eligibility engine.
-// Only PLV, Lawyer and System Admin can run assessments.
+// Run eligibility assessment.
+// Lawyers can assess only their assigned cases.
 router.post(
   '/:id/eligibility',
   requireAuth,
-  requireRole(REVIEWERS),
+  requireRole(ASSESSMENT_GENERATORS),
   async (
     req: AuthenticatedRequest,
     res: Response,
     next: NextFunction
   ) => {
     try {
-      const scope = caseScope(req.user!);
+      const scope = reviewerCaseScope(req.user!);
 
       if (!scope) {
         return res.status(403).json(NO_DISTRICT);
@@ -246,7 +304,7 @@ router.post(
 
       if (!found) {
         return res.status(404).json({
-          error: 'Case not found'
+          error: 'Case not found or not assigned to this Lawyer'
         });
       }
 
@@ -258,13 +316,11 @@ router.post(
 
       const input: CaseInput = {
         chargesheetFiledOn: found.chargesheetFiledOn,
-
         accused: {
           custodyStartDate: found.accused.custodyStartDate,
           isFirstTimeOffender: found.accused.isFirstTimeOffender,
           otherPendingCases: found.accused.otherPendingCases,
           dataVerified: found.accused.dataVerified,
-
           offences: found.accused.offences.map((offence) => ({
             act: offence.act,
             section: offence.section,
@@ -315,7 +371,7 @@ router.post(
 );
 
 // Confirm or override an assessment.
-// Every decision is recorded as a case event.
+// Lawyers can review only assessments belonging to their assigned cases.
 router.post(
   '/:id/eligibility/:assessmentId/review',
   requireAuth,
@@ -334,7 +390,7 @@ router.post(
       } = req.body;
 
       const userId = req.user!.userId;
-      const scope = caseScope(req.user!);
+      const scope = reviewerCaseScope(req.user!);
 
       if (!scope) {
         return res.status(403).json(NO_DISTRICT);
@@ -351,22 +407,17 @@ router.post(
 
       if (!assessment) {
         return res.status(404).json({
-          error: 'Assessment not found'
-        });
-      }
-
-      if (assessment.reviewDecision) {
-        return res.status(409).json({
-          error: 'Assessment already reviewed'
+          error: 'Assessment not found or not assigned to this Lawyer'
         });
       }
 
       const overridden = decision === 'OVERRIDDEN';
 
       const updated = await prisma.$transaction(async (tx) => {
-        const record = await tx.eligibilityAssessment.update({
+        const result = await tx.eligibilityAssessment.updateMany({
           where: {
-            id: assessment.id
+            id: assessment.id,
+            reviewDecision: null
           },
           data: {
             reviewerId: userId,
@@ -378,6 +429,20 @@ router.post(
               : null
           }
         });
+
+        if (result.count === 0) {
+          return null;
+        }
+
+        const record = await tx.eligibilityAssessment.findUnique({
+          where: {
+            id: assessment.id
+          }
+        });
+
+        if (!record) {
+          throw new Error('Updated assessment could not be retrieved');
+        }
 
         await tx.caseEvent.create({
           data: {
@@ -400,6 +465,12 @@ router.post(
         return record;
       });
 
+      if (!updated) {
+        return res.status(409).json({
+          error: 'Assessment already reviewed'
+        });
+      }
+
       return res.json({
         assessment: updated
       });
@@ -409,11 +480,11 @@ router.post(
   }
 );
 
-// Verify accused facts against supporting documents.
+// Accused verification is restricted to PLV and System Admin.
 router.post(
   '/:id/accused/verify',
   requireAuth,
-  requireRole(REVIEWERS),
+  requireRole(DATA_VERIFIERS),
   async (
     req: AuthenticatedRequest,
     res: Response,
@@ -470,6 +541,49 @@ router.post(
       return res.json({
         accused: updated
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+// Get only cases assigned to the authenticated Lawyer.
+router.get(
+  '/assigned',
+  requireAuth,
+  requireRole([Role.LAWYER]),
+  async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
+    try {
+      const lawyerId = req.user!.userId;
+
+      const cases = await prisma.case.findMany({
+        where: {
+          assignedLawyerId: lawyerId
+        },
+        include: {
+          accused: {
+            include: {
+              offences: true
+            }
+          },
+          documents: true,
+          assessments: {
+            orderBy: {
+              createdAt: 'desc'
+            },
+            take: 1
+          }
+        },
+        orderBy: {
+          createdAt: 'desc'
+        }
+      });
+
+      return res.json({ cases });
     } catch (error) {
       next(error);
     }

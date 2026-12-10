@@ -23,9 +23,14 @@ export interface JwtPayload {
 }
 
 export const generateToken = (payload: JwtPayload): string => {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: '1d' });
+  return jwt.sign(payload, JWT_SECRET, {
+    expiresIn: '1d',
+    algorithm: 'HS256',
+  });
 };
 
 export const verifyToken = (token: string): JwtPayload => {
-  return jwt.verify(token, JWT_SECRET) as JwtPayload;
+  return jwt.verify(token, JWT_SECRET, {
+    algorithms: ['HS256'],
+  }) as JwtPayload;
 };

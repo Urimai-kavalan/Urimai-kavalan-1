@@ -132,8 +132,16 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({
   const isLegalReviewer =
     !!user && user.role === 'LEGAL_REVIEWER';
 
+  const isCitizenOrFamily =
+    !!user && ['CITIZEN', 'FAMILY'].includes(user.role);
+
   const navItems = [
     { path: '/dashboard', icon: Home, label: 'nav.home' },
+
+    ...(isCitizenOrFamily
+      ? [{ path: '/register', icon: ClipboardCheck, label: 'Register Case' }]
+      : []),
+
     { path: '/cases', icon: FileText, label: 'nav.cases' },
     { path: '/documents', icon: FileText, label: 'nav.documents' },
     { path: '/rights', icon: Scale, label: 'nav.rights' },
@@ -147,6 +155,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({
       ? [{ path: '/legal-sources', icon: BookCheck, label: 'Legal Sources' }]
       : []),
   ];
+
+  // Legal Reviewers must see Legal Sources in mobile bottom navigation.
+  // Other roles retain the existing four-item mobile navigation.
+  const mobileNavItems = isLegalReviewer
+    ? navItems.filter((item) =>
+        ['/dashboard', '/legal-sources'].includes(item.path)
+      )
+    : navItems.slice(0, 4);
 
   const closeMenus = () => {
     setProfileOpen(false);
@@ -421,7 +437,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({
 
       {/* Mobile Bottom Navigation */}
       <nav className="sm:hidden fixed bottom-0 w-full bg-white border-t border-gray-200 flex items-center justify-around h-16 pb-safe z-20 shadow-[0_-1px_3px_rgba(0,0,0,0.05)]">
-        {navItems.slice(0, 4).map((item) => {
+        {mobileNavItems.map((item) => {
           const isActive = location.pathname.startsWith(item.path);
 
           return (

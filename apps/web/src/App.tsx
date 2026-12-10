@@ -10,6 +10,8 @@ import { useEffect, useState } from 'react';
 
 import { LegalSources } from './pages/LegalSources';
 import { Dashboard } from './pages/Dashboard';
+import { PLVDashboard } from './pages/PLVDashboard';
+import LawyerDashboard from './pages/LawyerDashboard';
 import { Rights } from './pages/Rights';
 import { Documents } from './pages/Documents';
 import { LawBot } from './pages/LawBot';
@@ -34,22 +36,15 @@ import { fetchApi } from './utils/api';
 // --------------------------------------------------
 
 const Landing = () => {
-  const { isAuthenticated, user } = useAuth();
-
+  const { isAuthenticated } = useAuth();
   const { lang, setLang, t } = useLanguage();
 
   if (isAuthenticated) {
-    return (
-      <Navigate
-        to={user?.role === 'LEGAL_REVIEWER' ? '/dashboard' : '/dashboard'}
-        replace
-      />
-    );
+    return <Navigate to="/dashboard" replace />;
   }
 
   return (
     <div className="relative flex flex-col items-center justify-center min-h-screen p-4 text-center">
-
       <button
         onClick={() => setLang(lang === 'ta' ? 'en' : 'ta')}
         className="absolute top-4 right-4 bg-primary text-white px-4 py-2 rounded-md"
@@ -66,7 +61,6 @@ const Landing = () => {
       </p>
 
       <div className="flex flex-col sm:flex-row gap-4">
-
         <Link to="/register" className="btn-primary">
           {lang === 'ta' ? 'வழக்கைப் பதிவு செய்' : 'Register Case'}
         </Link>
@@ -74,7 +68,6 @@ const Landing = () => {
         <Link to="/login" className="btn-secondary">
           {t('actions.login')}
         </Link>
-
       </div>
     </div>
   );
@@ -86,12 +79,10 @@ const Landing = () => {
 
 const ReviewerDashboard = () => {
   const { lang } = useLanguage();
-
   const isTamil = lang === 'ta';
 
   return (
     <div className="max-w-6xl mx-auto p-6 space-y-6">
-
       <div>
         <h1 className="text-2xl font-bold text-primary">
           {isTamil
@@ -107,7 +98,6 @@ const ReviewerDashboard = () => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-
         <Link
           to="/legal-sources"
           className="bg-white border border-gray-200 rounded-xl p-6 shadow-sm hover:shadow-md transition-shadow"
@@ -126,24 +116,31 @@ const ReviewerDashboard = () => {
             {isTamil ? 'திறக்கவும் →' : 'Open Legal Sources →'}
           </p>
         </Link>
-
       </div>
     </div>
   );
 };
 
 // --------------------------------------------------
-// Dashboard Router
+// Role-Based Dashboard Router
 // --------------------------------------------------
 
 const DashboardRouter = () => {
   const { user } = useAuth();
 
-  if (user?.role === 'LEGAL_REVIEWER') {
-    return <ReviewerDashboard />;
-  }
+  switch (user?.role) {
+    case 'PLV':
+      return <PLVDashboard />;
 
-  return <Dashboard />;
+    case 'LEGAL_REVIEWER':
+      return <ReviewerDashboard />;
+
+    case 'LAWYER':
+      return <LawyerDashboard />;
+
+    default:
+      return <Dashboard />;
+  }
 };
 
 // --------------------------------------------------
@@ -152,13 +149,11 @@ const DashboardRouter = () => {
 
 const Profile = () => {
   const { user } = useAuth();
-
   const { lang, setLang } = useLanguage();
 
   const isTamil = lang === 'ta';
 
   const [profile, setProfile] = useState<any>(null);
-  const [districtId, setDistrictId] = useState('');
   const [languagePref, setLanguagePref] = useState<'ta' | 'en'>(lang);
   const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -176,7 +171,6 @@ const Profile = () => {
         if (!active) return;
 
         setProfile(data.user);
-        setDistrictId(data.user.districtId || '');
         setLanguagePref(data.user.languagePref || 'ta');
       } catch (err: any) {
         if (active) {
@@ -207,13 +201,11 @@ const Profile = () => {
       const data = await fetchApi('/profile', {
         method: 'PUT',
         body: JSON.stringify({
-          districtId: districtId.trim() || null,
           languagePref,
         }),
       });
 
       setProfile(data.user);
-      setDistrictId(data.user.districtId || '');
       setLanguagePref(data.user.languagePref);
 
       setLang(data.user.languagePref);
@@ -241,7 +233,6 @@ const Profile = () => {
 
   return (
     <div className="max-w-3xl mx-auto p-6 space-y-6">
-
       <div>
         <h1 className="text-2xl font-bold text-primary">
           {isTamil ? 'எனது சுயவிவரம்' : 'My Profile'}
@@ -255,7 +246,6 @@ const Profile = () => {
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl p-6 shadow-sm">
-
         <div className="flex items-center gap-4 mb-6">
           <div className="w-16 h-16 rounded-full bg-blue-100 text-primary flex items-center justify-center text-2xl font-bold">
             {user.phoneNumber.slice(-1)}
@@ -275,20 +265,22 @@ const Profile = () => {
         </div>
 
         {error && (
-          <p className="text-sm text-red-600 mb-4">{error}</p>
+          <p className="text-sm text-red-600 mb-4" role="alert">
+            {error}
+          </p>
         )}
 
         {success && (
-          <p className="text-sm text-green-700 mb-4">{success}</p>
+          <p className="text-sm text-green-700 mb-4" role="status">
+            {success}
+          </p>
         )}
 
         <div className="space-y-5">
-
           <div>
             <p className="text-sm text-text-secondary">
               {isTamil ? 'பயனர் ID' : 'User ID'}
             </p>
-
             <p className="font-medium text-text-primary break-all">
               {profile?.id || user.id}
             </p>
@@ -298,7 +290,6 @@ const Profile = () => {
             <p className="text-sm text-text-secondary">
               {isTamil ? 'தொலைபேசி எண்' : 'Phone Number'}
             </p>
-
             <p className="font-medium text-text-primary">
               {profile?.phoneNumber || user.phoneNumber}
             </p>
@@ -308,7 +299,6 @@ const Profile = () => {
             <p className="text-sm text-text-secondary">
               {isTamil ? 'கணக்கு வகை' : 'Account Role'}
             </p>
-
             <p className="font-medium text-text-primary">
               {profile?.role || user.role}
             </p>
@@ -318,20 +308,10 @@ const Profile = () => {
             <p className="text-sm text-text-secondary">
               {isTamil ? 'மாவட்ட ID' : 'District ID'}
             </p>
-
-            {editing ? (
-              <input
-                value={districtId}
-                onChange={(e) => setDistrictId(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg p-2 mt-1"
-                placeholder={isTamil ? 'மாவட்ட ID' : 'Enter district ID'}
-              />
-            ) : (
-              <p className="font-medium text-text-primary">
-                {profile?.districtId ||
-                  (isTamil ? 'குறிப்பிடப்படவில்லை' : 'Not provided')}
-              </p>
-            )}
+            <p className="font-medium text-text-primary">
+              {profile?.districtId ||
+                (isTamil ? 'ஒதுக்கப்படவில்லை' : 'Not assigned')}
+            </p>
           </div>
 
           <div>
@@ -361,18 +341,15 @@ const Profile = () => {
             <p className="text-sm text-text-secondary">
               {isTamil ? 'கணக்கு உருவாக்கப்பட்ட தேதி' : 'Account Created'}
             </p>
-
             <p className="font-medium text-text-primary">
               {profile?.createdAt
                 ? new Date(profile.createdAt).toLocaleDateString()
                 : '—'}
             </p>
           </div>
-
         </div>
 
         <div className="flex gap-3 mt-6">
-
           {!editing ? (
             <button
               type="button"
@@ -394,14 +371,17 @@ const Profile = () => {
                 className="btn-primary disabled:opacity-50"
               >
                 {saving
-                  ? (isTamil ? 'சேமிக்கிறது...' : 'Saving...')
-                  : (isTamil ? 'சேமி' : 'Save Changes')}
+                  ? isTamil
+                    ? 'சேமிக்கிறது...'
+                    : 'Saving...'
+                  : isTamil
+                    ? 'சேமி'
+                    : 'Save Changes'}
               </button>
 
               <button
                 type="button"
                 onClick={() => {
-                  setDistrictId(profile?.districtId || '');
                   setLanguagePref(profile?.languagePref || 'ta');
                   setEditing(false);
                   setError('');
@@ -413,7 +393,6 @@ const Profile = () => {
               </button>
             </>
           )}
-
         </div>
       </div>
     </div>
@@ -432,7 +411,6 @@ const Settings = () => {
 
   return (
     <div className="max-w-3xl mx-auto p-6">
-
       <h1 className="text-2xl font-bold text-primary mb-2">
         {isTamil ? 'அமைப்புகள்' : 'Settings'}
       </h1>
@@ -444,7 +422,6 @@ const Settings = () => {
       </p>
 
       <div className="bg-white border rounded-xl p-5 mb-5">
-
         <h2 className="font-semibold text-lg mb-4">
           {isTamil ? 'மொழி விருப்பம்' : 'Language Preference'}
         </h2>
@@ -456,7 +433,6 @@ const Settings = () => {
         </p>
 
         <div className="flex gap-3">
-
           <button
             onClick={() => setLang('en')}
             aria-pressed={lang === 'en'}
@@ -476,12 +452,10 @@ const Settings = () => {
           >
             தமிழ்
           </button>
-
         </div>
       </div>
 
       <div className="bg-white border rounded-xl p-5 mb-5">
-
         <h2 className="font-semibold text-lg mb-4">
           {isTamil ? 'கணக்கு விவரங்கள்' : 'Account Details'}
         </h2>
@@ -501,7 +475,6 @@ const Settings = () => {
         <p className="font-medium">
           {user?.role || 'N/A'}
         </p>
-
       </div>
 
       <button
@@ -510,7 +483,6 @@ const Settings = () => {
       >
         {isTamil ? 'வெளியேறு' : 'Logout'}
       </button>
-
     </div>
   );
 };
@@ -525,24 +497,18 @@ function App() {
       <AuthProvider>
         <LanguageProvider>
           <Routes>
-
             {/* Public Routes */}
 
             <Route path="/" element={<Landing />} />
-
             <Route path="/login" element={<Login />} />
-
             <Route path="/signup" element={<Signup />} />
 
-
-            {/* Family / General Protected Routes */}
+            {/* Family / Citizen Protected Routes */}
 
             <Route
               path="/register"
               element={
-                <ProtectedRoute
-                  allowedRoles={['FAMILY', 'CITIZEN', 'PLV']}
-                >
+                <ProtectedRoute allowedRoles={['FAMILY', 'CITIZEN']}>
                   <Layout>
                     <RegisterCase />
                   </Layout>
@@ -605,7 +571,6 @@ function App() {
               }
             />
 
-
             {/* Lawyer / PLV Review */}
 
             <Route
@@ -620,7 +585,6 @@ function App() {
                 </ProtectedRoute>
               }
             />
-
 
             {/* Legal Reviewer Source Governance */}
 
@@ -637,7 +601,6 @@ function App() {
               }
             />
 
-
             {/* Profile */}
 
             <Route
@@ -651,7 +614,6 @@ function App() {
               }
             />
 
-
             {/* Settings */}
 
             <Route
@@ -664,7 +626,6 @@ function App() {
                 </ProtectedRoute>
               }
             />
-
 
             {/* 404 */}
 
@@ -680,7 +641,6 @@ function App() {
                 </Layout>
               }
             />
-
           </Routes>
         </LanguageProvider>
       </AuthProvider>

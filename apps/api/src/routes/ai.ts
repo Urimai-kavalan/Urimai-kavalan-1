@@ -4,31 +4,46 @@ import { AiService } from '../services/aiService';
 
 const router = Router();
 
+const SUPPORTED_LANGUAGES = ['en', 'ta'];
+
 router.post(
   '/chat',
   requireAuth,
   async (req: Request, res: Response) => {
-    console.log('[AI ROUTE] POST /chat reached');
-
     try {
-      const { message, language } = req.body;
+      const { message, language } = req.body ?? {};
 
-      console.log('[AI ROUTE] Message received:', message);
-
-      if (!message || typeof message !== 'string') {
+      if (
+        typeof message !== 'string' ||
+        !message.trim()
+      ) {
         return res.status(400).json({
-          error: 'Message is required'
+          error: 'A valid message is required'
         });
       }
 
-      console.log('[AI ROUTE] Calling AiService');
+      if (message.trim().length > 2000) {
+        return res.status(400).json({
+          error: 'Message cannot exceed 2000 characters'
+        });
+      }
+
+      if (
+        language !== undefined &&
+        (
+          typeof language !== 'string' ||
+          !SUPPORTED_LANGUAGES.includes(language)
+        )
+      ) {
+        return res.status(400).json({
+          error: 'Language must be en or ta'
+        });
+      }
 
       const response = await AiService.getLegalExplanation(
-        message,
+        message.trim(),
         language || 'en'
       );
-
-      console.log('[AI ROUTE] AiService completed');
 
       return res.json({ response });
     } catch (error) {

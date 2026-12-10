@@ -13,12 +13,17 @@ import { randomUUID } from 'crypto';
 
 import { prisma } from '../src/db/prisma';
 
+const { mockUser } = vi.hoisted(() => ({
+  mockUser: {
+    userId: 'citizen-1',
+    role: 'CITIZEN',
+    districtId: 'district-1' as string | null,
+  },
+}));
+
 vi.mock('../src/middleware/rbac', () => ({
   requireAuth: (req: any, res: any, next: any) => {
-    req.user = {
-      userId: 'citizen-1',
-      role: 'CITIZEN',
-    };
+    req.user = { ...mockUser };
     next();
   },
 
@@ -34,6 +39,12 @@ const STORAGE_DIR =
 describe('Documents Routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+
+    Object.assign(mockUser, {
+      userId: 'citizen-1',
+      role: 'CITIZEN',
+      districtId: 'district-1',
+    });
   });
 
   // ==========================================
@@ -41,7 +52,7 @@ describe('Documents Routes', () => {
   // ==========================================
 
   describe('GET /api/documents/:caseId', () => {
-    it('should return documents for an authorized case', async () => {
+    it('returns documents for an authorized case', async () => {
       (prisma.case.findUnique as any).mockResolvedValue({
         id: 'case-1',
         familyId: 'citizen-1',
@@ -67,7 +78,7 @@ describe('Documents Routes', () => {
       expect(response.body.documents[0].id).toBe('doc-1');
     });
 
-    it('should deny access to another user case', async () => {
+    it('denies access to another user case', async () => {
       (prisma.case.findUnique as any).mockResolvedValue({
         id: 'case-2',
         familyId: 'another-user',
@@ -81,7 +92,47 @@ describe('Documents Routes', () => {
       expect(prisma.document.findMany).not.toHaveBeenCalled();
     });
 
-    it('should return 404 when the case does not exist', async () => {
+    it('allows a same-district PLV to list documents', async () => {
+      Object.assign(mockUser, {
+        userId: 'plv-1',
+        role: 'PLV',
+        districtId: 'district-1',
+      });
+
+      (prisma.case.findUnique as any).mockResolvedValue({
+        id: 'case-1',
+        familyId: 'citizen-1',
+        districtId: 'district-1',
+      });
+
+      (prisma.document.findMany as any).mockResolvedValue([]);
+
+      const response = await request(app)
+        .get('/api/documents/case-1');
+
+      expect(response.status).toBe(200);
+    });
+
+    it('denies a cross-district PLV', async () => {
+      Object.assign(mockUser, {
+        userId: 'plv-2',
+        role: 'PLV',
+        districtId: 'district-2',
+      });
+
+      (prisma.case.findUnique as any).mockResolvedValue({
+        id: 'case-1',
+        familyId: 'citizen-1',
+        districtId: 'district-1',
+      });
+
+      const response = await request(app)
+        .get('/api/documents/case-1');
+
+      expect(response.status).toBe(403);
+    });
+
+    it('returns 404 when the case does not exist', async () => {
       (prisma.case.findUnique as any).mockResolvedValue(null);
 
       const response = await request(app)
@@ -104,8 +155,10 @@ describe('Documents Routes', () => {
       });
     });
 
-    it('should upload a valid PDF document', async () => {
-      await fs.promises.mkdir(STORAGE_DIR, { recursive: true });
+    it('uploads a valid PDF document', async () => {
+      await fs.promises.mkdir(STORAGE_DIR, {
+        recursive: true,
+      });
 
       const existingFiles = new Set(
         await fs.promises.readdir(STORAGE_DIR)
@@ -156,7 +209,58 @@ describe('Documents Routes', () => {
       }
     });
 
-    it('should reject unsupported file extensions', async () => {
+    it('allows a same-district PLV to upload', async () => {
+      Object.assign(mockUser, {
+        userId: 'plv-1',
+        role: 'PLV',
+        districtId: 'district-1',
+      });
+
+      await fs.promises.mkdir(STORAGE_DIR, {
+        recursive: true,
+      });
+
+      const pdfBuffer = Buffer.from(
+        '%PDF-1.7\nPLV uploaded document'
+      );
+
+      (prisma.document.create as any).mockResolvedValue({
+        id: 'doc-plv-upload',
+        caseId: 'case-1',
+        documentType: 'FIR',
+        isVerified: false,
+      });
+
+      (prisma.caseEvent.create as any).mockResolvedValue({
+        id: 'event-plv-upload',
+      });
+
+      const response = await request(app)
+        .post('/api/documents/case-1')
+        .field('documentType', 'FIR')
+        .attach('file', pdfBuffer, {
+          filename: 'plv.pdf',
+          contentType: 'application/pdf',
+        });
+
+      expect(response.status).toBe(201);
+
+      const files = await fs.promises.readdir(STORAGE_DIR);
+
+      for (const file of files) {
+        if (file.endsWith('.pdf')) {
+          // Only remove files created by this test.
+          const fullPath = path.join(STORAGE_DIR, file);
+          const content = await fs.promises.readFile(fullPath);
+
+          if (content.equals(pdfBuffer)) {
+            await fs.promises.unlink(fullPath);
+          }
+        }
+      }
+    });
+
+    it('rejects unsupported file extensions', async () => {
       const response = await request(app)
         .post('/api/documents/case-1')
         .field('documentType', 'FIR')
@@ -169,8 +273,10 @@ describe('Documents Routes', () => {
       expect(prisma.document.create).not.toHaveBeenCalled();
     });
 
-    it('should reject a PDF with an invalid file signature', async () => {
-      await fs.promises.mkdir(STORAGE_DIR, { recursive: true });
+    it('rejects a PDF with an invalid file signature', async () => {
+      await fs.promises.mkdir(STORAGE_DIR, {
+        recursive: true,
+      });
 
       const existingFiles = new Set(
         await fs.promises.readdir(STORAGE_DIR)
@@ -198,12 +304,185 @@ describe('Documents Routes', () => {
   });
 
   // ==========================================
+  // VERIFY DOCUMENTS
+  // ==========================================
+
+  describe('POST /api/documents/:documentId/verify', () => {
+    const pendingDocument = {
+      id: 'doc-verify-1',
+      caseId: 'case-1',
+      documentType: 'FIR',
+      isVerified: false,
+      fileUrl: 'test.pdf',
+      caseRecord: {
+        id: 'case-1',
+        districtId: 'district-1',
+      },
+    };
+
+    beforeEach(() => {
+      Object.assign(mockUser, {
+        userId: 'plv-1',
+        role: 'PLV',
+        districtId: 'district-1',
+      });
+
+      (prisma.document.findFirst as any).mockResolvedValue({
+        ...pendingDocument,
+      });
+
+      (prisma.document.update as any).mockResolvedValue({
+        id: 'doc-verify-1',
+        caseId: 'case-1',
+        documentType: 'FIR',
+        isVerified: true,
+      });
+
+      (prisma.caseEvent.create as any).mockResolvedValue({
+        id: 'event-verify-1',
+      });
+    });
+
+    it('allows a same-district PLV to verify a document', async () => {
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(200);
+      expect(response.body.document.isVerified).toBe(true);
+
+      expect(prisma.document.update).toHaveBeenCalledWith({
+        where: {
+          id: 'doc-verify-1',
+        },
+        data: {
+          isVerified: true,
+        },
+      });
+    });
+
+    it('records a DOC_VERIFY audit event', async () => {
+      await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(prisma.caseEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            caseId: 'case-1',
+            eventType: 'DOC_VERIFY',
+            actorId: 'plv-1',
+            details: expect.objectContaining({
+              documentId: 'doc-verify-1',
+              action: 'VERIFIED',
+            }),
+          }),
+        })
+      );
+    });
+
+    it('denies a cross-district PLV', async () => {
+      mockUser.districtId = 'district-2';
+
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(403);
+      expect(prisma.document.update).not.toHaveBeenCalled();
+    });
+
+    it('denies a PLV without a district', async () => {
+      mockUser.districtId = null;
+
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(403);
+    });
+
+    it('denies Citizen verification', async () => {
+      Object.assign(mockUser, {
+        userId: 'citizen-1',
+        role: 'CITIZEN',
+        districtId: 'district-1',
+      });
+
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(403);
+      expect(prisma.document.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('denies Lawyer verification', async () => {
+      Object.assign(mockUser, {
+        userId: 'lawyer-1',
+        role: 'LAWYER',
+        districtId: 'district-1',
+      });
+
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(403);
+    });
+
+    it('allows SYS_ADMIN to verify globally', async () => {
+      Object.assign(mockUser, {
+        userId: 'admin-1',
+        role: 'SYS_ADMIN',
+        districtId: null,
+      });
+
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(200);
+    });
+
+    it('returns 404 for an unknown document', async () => {
+      (prisma.document.findFirst as any).mockResolvedValue(null);
+
+      const response = await request(app)
+        .post('/api/documents/unknown-document/verify');
+
+      expect(response.status).toBe(404);
+    });
+
+    it('returns 409 if the document is already verified', async () => {
+      (prisma.document.findFirst as any).mockResolvedValue({
+        ...pendingDocument,
+        isVerified: true,
+      });
+
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(409);
+      expect(prisma.document.update).not.toHaveBeenCalled();
+    });
+
+    it('does not leave a partial verification when the audit event fails', async () => {
+      (prisma.caseEvent.create as any).mockRejectedValue(
+        new Error('Audit event failed')
+      );
+
+      const response = await request(app)
+        .post('/api/documents/doc-verify-1/verify');
+
+      expect(response.status).toBe(500);
+      expect(prisma.document.update).toHaveBeenCalled();
+      expect(prisma.caseEvent.create).toHaveBeenCalled();
+    });
+  });
+
+  // ==========================================
   // DOWNLOAD DOCUMENTS
   // ==========================================
 
   describe('GET /api/documents/:documentId/download', () => {
-    it('should allow an authorized user to download a document', async () => {
-      await fs.promises.mkdir(STORAGE_DIR, { recursive: true });
+    it('allows an authorized user to download a document', async () => {
+      await fs.promises.mkdir(STORAGE_DIR, {
+        recursive: true,
+      });
 
       const filename = `${randomUUID()}.pdf`;
       const filePath = path.join(STORAGE_DIR, filename);
@@ -230,9 +509,11 @@ describe('Documents Routes', () => {
           .get('/api/documents/doc-download-1/download');
 
         expect(response.status).toBe(200);
+
         expect(response.headers['content-disposition']).toContain(
           'FIR.pdf'
         );
+
         expect(response.headers['content-type']).toContain(
           'application/pdf'
         );
@@ -241,7 +522,7 @@ describe('Documents Routes', () => {
       }
     });
 
-    it('should deny download access to another user', async () => {
+    it('denies download access to another user', async () => {
       (prisma.document.findFirst as any).mockResolvedValue({
         id: 'doc-private',
         fileUrl: 'private.pdf',
@@ -259,7 +540,32 @@ describe('Documents Routes', () => {
       expect(response.status).toBe(403);
     });
 
-    it('should return 404 when the document does not exist', async () => {
+    it('allows same-district PLV download', async () => {
+      Object.assign(mockUser, {
+        userId: 'plv-1',
+        role: 'PLV',
+        districtId: 'district-1',
+      });
+
+      (prisma.document.findFirst as any).mockResolvedValue({
+        id: 'doc-plv',
+        fileUrl: 'missing.pdf',
+        documentType: 'FIR',
+        caseRecord: {
+          id: 'case-1',
+          familyId: 'citizen-1',
+          districtId: 'district-1',
+        },
+      });
+
+      const response = await request(app)
+        .get('/api/documents/doc-plv/download');
+
+      // The file is intentionally absent, so access reaches the file check.
+      expect(response.status).toBe(404);
+    });
+
+    it('returns 404 when the document does not exist', async () => {
       (prisma.document.findFirst as any).mockResolvedValue(null);
 
       const response = await request(app)

@@ -181,7 +181,7 @@ router.post(
       }
 
       // Store the source and its embedded chunks.
-      // RagService creates new sources as unverified.
+      // New sources remain pending and unverified.
       await RagService.ingestDocument(extractedText, {
         title: title.trim(),
         authority: authority.trim(),
@@ -217,7 +217,8 @@ router.post(
 );
 
 // List legal sources.
-// Extracted chunks are visible only to active legal reviewers.
+// Extracted chunks are visible only to authenticated, active legal reviewers.
+// requireAuth reloads the current user and rejects inactive accounts.
 router.get(
   '/',
   requireAuth,
@@ -300,6 +301,7 @@ router.post(
       }
 
       if (
+        typeof decision !== 'string' ||
         !['APPROVED', 'REJECTED'].includes(decision)
       ) {
         return res.status(400).json({
@@ -325,11 +327,21 @@ router.post(
         });
       }
 
+      if (
+        decision === 'REJECTED' &&
+        (typeof note !== 'string' || note.trim().length < 10)
+      ) {
+        return res.status(400).json({
+          error: 'A rejection note of at least 10 characters is required'
+        });
+      }
+
       const source = await prisma.legalSource.findUnique({
         where: { id },
         select: {
           id: true,
           officialUrl: true,
+          reviewStatus: true,
           chunks: {
             select: {
               id: true
@@ -342,6 +354,12 @@ router.post(
       if (!source) {
         return res.status(404).json({
           error: 'Legal source not found'
+        });
+      }
+
+      if (source.reviewStatus !== LegalSourceReviewStatus.PENDING) {
+        return res.status(409).json({
+          error: 'This legal source has already been reviewed'
         });
       }
 
@@ -358,8 +376,13 @@ router.post(
 
       const approved = decision === 'APPROVED';
 
-      const updatedSource = await prisma.legalSource.update({
-        where: { id },
+      // Conditional update prevents concurrent reviewers
+      // from overwriting an earlier decision.
+      const updateResult = await prisma.legalSource.updateMany({
+        where: {
+          id,
+          reviewStatus: LegalSourceReviewStatus.PENDING
+        },
         data: {
           reviewStatus: approved
             ? LegalSourceReviewStatus.APPROVED
@@ -369,7 +392,17 @@ router.post(
           verifiedBy: req.user!.userId,
           verifiedAt: new Date(),
           verificationNote: note?.trim() || null
-        },
+        }
+      });
+
+      if (updateResult.count === 0) {
+        return res.status(409).json({
+          error: 'This legal source has already been reviewed or is unavailable'
+        });
+      }
+
+      const updatedSource = await prisma.legalSource.findUnique({
+        where: { id },
         select: {
           id: true,
           title: true,
@@ -381,6 +414,12 @@ router.post(
           verificationNote: true
         }
       });
+
+      if (!updatedSource) {
+        return res.status(404).json({
+          error: 'Legal source not found'
+        });
+      }
 
       return res.json({
         message: approved

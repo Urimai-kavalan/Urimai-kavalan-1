@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { randomUUID } from 'crypto';
+import { LegalSourceReviewStatus } from '@prisma/client';
 import { prisma } from '../db/prisma';
 
 const EMBEDDING_MODEL = 'gemini-embedding-2';
@@ -181,6 +182,7 @@ export class RagService {
           language: metadata.language || 'en',
           effectiveFrom: metadata.effectiveFrom,
           effectiveTo: metadata.effectiveTo,
+          reviewStatus: LegalSourceReviewStatus.PENDING,
           verified: false
         }
       });
@@ -333,7 +335,6 @@ export class RagService {
     query: string,
     limit: number = 3
   ): Promise<KnowledgeSource[]> {
-    // Diagnostic: confirms that AI service reached this method.
     console.log('[RAG] retrieveRelevantSources called:', query);
 
     if (!query?.trim()) {
@@ -377,6 +378,31 @@ export class RagService {
         LIMIT ${safeLimit}
       `;
 
+      // Temporary diagnostic: inspect the actual retrieved legal text.
+      console.log('\n========== RAG RETRIEVED CHUNKS ==========');
+
+      console.table(
+        results.map((item, index) => {
+          const sectionMatches = item.content.match(
+            /section\s+\d+[A-Z]*/gi
+          );
+
+          return {
+            rank: index + 1,
+            similarity: Number(item.similarity.toFixed(4)),
+            section: sectionMatches
+              ? [...new Set(sectionMatches)].join(', ')
+              : 'Not detected',
+            chunkId: item.id,
+            preview: item.content
+              .slice(0, 500)
+              .replace(/\s+/g, ' ')
+          };
+        })
+      );
+
+      console.log('========== END RAG RETRIEVED CHUNKS ==========\n');
+
       console.info(
         '[RAG] Retrieval similarity scores:',
         results.map(item => ({
@@ -407,16 +433,16 @@ export class RagService {
           : {})
       }));
     } catch (error: unknown) {
-  console.error('[RAG Retrieval Original Error]');
+      console.error('[RAG Retrieval Original Error]');
 
-  if (error instanceof Error) {
-    console.error('Message:', error.message);
-    console.error('Stack:', error.stack);
-  } else {
-    console.error('Unknown error:', error);
-  }
+      if (error instanceof Error) {
+        console.error('Message:', error.message);
+        console.error('Stack:', error.stack);
+      } else {
+        console.error('Unknown error:', error);
+      }
 
-  throw error;
-}
+      throw error;
+    }
   }
 }

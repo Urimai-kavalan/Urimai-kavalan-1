@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { prisma } from '../db/prisma';
 import {
   requireAuth,
-  AuthenticatedRequest
+  AuthenticatedRequest,
 } from '../middleware/rbac';
 
 const router = Router();
@@ -23,13 +23,13 @@ router.get(
           languagePref: true,
           isActive: true,
           createdAt: true,
-          updatedAt: true
-        }
+          updatedAt: true,
+        },
       });
 
       if (!user || !user.isActive) {
         return res.status(404).json({
-          error: 'User profile not found'
+          error: 'User profile not found',
         });
       }
 
@@ -37,7 +37,7 @@ router.get(
     } catch (error) {
       console.error('Get profile error:', error);
       return res.status(500).json({
-        error: 'Unable to retrieve profile'
+        error: 'Unable to retrieve profile',
       });
     }
   }
@@ -49,52 +49,36 @@ router.put(
   requireAuth,
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { districtId, languagePref } = req.body;
+      const body = req.body ?? {};
+      const { languagePref } = body;
 
+      // District assignment must only be performed through
+      // trusted administrative provisioning.
       if (
-        districtId === undefined &&
-        languagePref === undefined
+        Object.prototype.hasOwnProperty.call(body, 'districtId')
       ) {
-        return res.status(400).json({
-          error: 'No profile fields provided'
+        return res.status(403).json({
+          error: 'District assignment cannot be changed through profile settings',
         });
       }
 
-      if (
-        districtId !== undefined &&
-        districtId !== null &&
-        (typeof districtId !== 'string' || !districtId.trim())
-      ) {
+      if (languagePref === undefined) {
         return res.status(400).json({
-          error: 'Invalid district ID'
+          error: 'No editable profile fields provided',
         });
       }
 
-      if (
-        languagePref !== undefined &&
-        !['ta', 'en'].includes(languagePref)
-      ) {
+      if (!['ta', 'en'].includes(languagePref)) {
         return res.status(400).json({
-          error: 'Language must be ta or en'
+          error: 'Language must be ta or en',
         });
-      }
-
-      const data: {
-        districtId?: string | null;
-        languagePref?: string;
-      } = {};
-
-      if (districtId !== undefined) {
-        data.districtId = districtId?.trim() || null;
-      }
-
-      if (languagePref !== undefined) {
-        data.languagePref = languagePref;
       }
 
       const user = await prisma.user.update({
         where: { id: req.user!.userId },
-        data,
+        data: {
+          languagePref,
+        },
         select: {
           id: true,
           phoneNumber: true,
@@ -103,18 +87,18 @@ router.put(
           languagePref: true,
           isActive: true,
           createdAt: true,
-          updatedAt: true
-        }
+          updatedAt: true,
+        },
       });
 
       return res.json({
         message: 'Profile updated successfully',
-        user
+        user,
       });
     } catch (error) {
       console.error('Update profile error:', error);
       return res.status(500).json({
-        error: 'Unable to update profile'
+        error: 'Unable to update profile',
       });
     }
   }

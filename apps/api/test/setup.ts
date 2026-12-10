@@ -1,15 +1,13 @@
 import { vi } from 'vitest';
 
-// Required by src/utils/auth.ts;
-// must be set before any app code is imported.
 process.env.JWT_SECRET = 'test-secret';
 
-// Mock Prisma for unit testing without a live database.
 vi.mock('../src/db/prisma', () => {
   const prisma: any = {
     user: {
       findUnique: vi.fn(),
       create: vi.fn(),
+      update: vi.fn(),
     },
 
     case: {
@@ -23,12 +21,16 @@ vi.mock('../src/db/prisma', () => {
       create: vi.fn(),
       findMany: vi.fn(),
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
 
     legalSource: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
 
     accused: {
@@ -50,7 +52,9 @@ vi.mock('../src/db/prisma', () => {
   };
 
   // Run transaction callbacks against the same mock client.
-  prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
+  prisma.$transaction = vi.fn(async (callback: any) => {
+    return callback(prisma);
+  });
 
   return { prisma };
 });

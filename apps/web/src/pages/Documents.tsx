@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useLanguage } from '../context/useLanguage';
+import { useAuth } from '../context/useAuth';
 import { fetchApi } from '../utils/api';
 import {
   FileText,
@@ -9,6 +10,7 @@ import {
   AlertCircle,
   CheckCircle,
   Calendar,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface CaseItem {
@@ -30,39 +32,67 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 export const Documents: React.FC = () => {
   const { t } = useLanguage();
+  const { user } = useAuth();
+
+  const isLawyer = user?.role === 'LAWYER';
+
+  const canVerify =
+    user?.role === 'PLV' ||
+    user?.role === 'SYS_ADMIN';
+
+  // Lawyers can view documents but cannot upload them.
+  const canUpload = !isLawyer;
+
+  const isReviewer =
+    user?.role === 'PLV' ||
+    user?.role === 'SYS_ADMIN';
+
+  // Lawyers must only see cases assigned to them.
+  const casesEndpoint = isLawyer
+    ? '/cases/assigned'
+    : isReviewer
+      ? '/cases'
+      : '/cases/me';
 
   const [cases, setCases] = useState<CaseItem[]>([]);
   const [selectedCaseId, setSelectedCaseId] = useState('');
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
+
   const [documentType, setDocumentType] = useState('FIR');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [verifyingDocumentId, setVerifyingDocumentId] = useState('');
+
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  // Load cases according to the logged-in user's role.
   useEffect(() => {
     let active = true;
 
     const loadCases = async () => {
+      setLoading(true);
+      setError('');
+
       try {
-        const data = await fetchApi('/cases/me');
+        const data = await fetchApi(casesEndpoint);
 
         if (!active) return;
 
         const userCases = data.cases || [];
-        setCases(userCases);
 
-        if (userCases.length > 0) {
-          setSelectedCaseId(userCases[0].id);
-        }
+        setCases(userCases);
+        setSelectedCaseId(userCases[0]?.id || '');
       } catch (err: any) {
         if (active) {
           setError(err.message || t('documents.load_error'));
         }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+        }
       }
     };
 
@@ -71,8 +101,9 @@ export const Documents: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [casesEndpoint, t]);
 
+  // Load documents whenever the selected case changes.
   useEffect(() => {
     if (!selectedCaseId) {
       setDocuments([]);
@@ -94,6 +125,7 @@ export const Documents: React.FC = () => {
         }
       } catch (err: any) {
         if (active) {
+          setDocuments([]);
           setError(err.message || t('documents.load_error'));
         }
       }
@@ -104,12 +136,18 @@ export const Documents: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [selectedCaseId]);
+  }, [selectedCaseId, t]);
 
+  // Upload a document.
   const handleUpload = async (
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
+
+    if (!canUpload) {
+      setError('You do not have permission to upload documents.');
+      return;
+    }
 
     if (!selectedCaseId || !selectedFile) {
       setError(t('documents.select_file_error'));
@@ -127,6 +165,7 @@ export const Documents: React.FC = () => {
 
     try {
       const formData = new FormData();
+
       formData.append('file', selectedFile);
       formData.append('documentType', documentType);
 
@@ -145,7 +184,9 @@ export const Documents: React.FC = () => {
         'document-file'
       ) as HTMLInputElement | null;
 
-      if (fileInput) fileInput.value = '';
+      if (fileInput) {
+        fileInput.value = '';
+      }
 
       const data = await fetchApi(
         `/documents/${encodeURIComponent(selectedCaseId)}`
@@ -159,6 +200,37 @@ export const Documents: React.FC = () => {
     }
   };
 
+  // Verify a document. Only PLV and Admin can perform this action.
+  const handleVerify = async (doc: DocumentItem) => {
+    if (!canVerify || doc.isVerified) return;
+
+    setVerifyingDocumentId(doc.id);
+    setError('');
+    setSuccess('');
+
+    try {
+      await fetchApi(
+        `/documents/${encodeURIComponent(doc.id)}/verify`,
+        {
+          method: 'POST',
+        }
+      );
+
+      setSuccess('Document verified successfully.');
+
+      const data = await fetchApi(
+        `/documents/${encodeURIComponent(selectedCaseId)}`
+      );
+
+      setDocuments(data.documents || []);
+    } catch (err: any) {
+      setError(err.message || 'Unable to verify document.');
+    } finally {
+      setVerifyingDocumentId('');
+    }
+  };
+
+  // Download a document.
   const handleDownload = async (doc: DocumentItem) => {
     try {
       setError('');
@@ -183,6 +255,7 @@ export const Documents: React.FC = () => {
 
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
+
         throw new Error(
           data.error || t('documents.download_error')
         );
@@ -192,11 +265,16 @@ export const Documents: React.FC = () => {
       const objectUrl = URL.createObjectURL(blob);
 
       const disposition = response.headers.get('Content-Disposition');
-      const filenameMatch = disposition?.match(/filename="?([^"]+)"?/i);
+
+      const filenameMatch = disposition?.match(
+        /filename="?([^"]+)"?/i
+      );
+
       const filename =
         filenameMatch?.[1] || `${doc.documentType}.file`;
 
       const link = window.document.createElement('a');
+
       link.href = objectUrl;
       link.download = filename;
 
@@ -204,7 +282,9 @@ export const Documents: React.FC = () => {
       link.click();
       link.remove();
 
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      window.setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+      }, 1000);
     } catch (err: any) {
       setError(err.message || t('documents.download_error'));
     }
@@ -261,11 +341,15 @@ export const Documents: React.FC = () => {
           />
 
           <h2 className="font-semibold text-text-primary">
-            {t('documents.no_cases')}
+            {isLawyer
+              ? 'No assigned cases'
+              : t('documents.no_cases')}
           </h2>
 
           <p className="text-sm text-text-secondary mt-2">
-            {t('documents.register_first')}
+            {isLawyer
+              ? 'Documents will appear here when cases are assigned to you.'
+              : t('documents.register_first')}
           </p>
         </div>
       ) : (
@@ -293,91 +377,105 @@ export const Documents: React.FC = () => {
             </select>
           </section>
 
-          <section className="card p-5 space-y-4">
-            <h2 className="font-semibold text-text-primary flex items-center gap-2">
-              <Upload size={19} />
-              {t('documents.upload')}
-            </h2>
+          {canUpload && (
+            <section className="card p-5 space-y-4">
+              <h2 className="font-semibold text-text-primary flex items-center gap-2">
+                <Upload size={19} />
+                {t('documents.upload')}
+              </h2>
 
-            <form onSubmit={handleUpload} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="document-type"
-                  className="block text-sm font-medium text-text-primary mb-2"
+              <form onSubmit={handleUpload} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="document-type"
+                    className="block text-sm font-medium text-text-primary mb-2"
+                  >
+                    {t('documents.document_type')}
+                  </label>
+
+                  <select
+                    id="document-type"
+                    value={documentType}
+                    onChange={(event) =>
+                      setDocumentType(event.target.value)
+                    }
+                    className="w-full border border-gray-300 rounded-lg p-3 bg-white"
+                  >
+                    <option value="FIR">
+                      {t('documents.type_fir')}
+                    </option>
+
+                    <option value="IDENTITY_PROOF">
+                      {t('documents.type_identity_proof')}
+                    </option>
+
+                    <option value="COURT_ORDER">
+                      {t('documents.type_court_order')}
+                    </option>
+
+                    <option value="EVIDENCE">
+                      {t('documents.type_evidence')}
+                    </option>
+
+                    <option value="OTHER">
+                      {t('documents.type_other')}
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="document-file"
+                    className="block text-sm font-medium text-text-primary mb-2"
+                  >
+                    {t('documents.choose_file')}
+                  </label>
+
+                  <input
+                    id="document-file"
+                    type="file"
+                    accept=".pdf,.jpg,.jpeg,.png"
+                    onChange={(event) =>
+                      setSelectedFile(
+                        event.target.files?.[0] || null
+                      )
+                    }
+                    className="w-full text-sm"
+                  />
+
+                  <p className="text-xs text-text-secondary mt-2">
+                    {t('documents.accepted_formats')}
+                  </p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={uploading || !selectedFile}
+                  className="btn-primary w-full flex items-center justify-center gap-2 disabled:opacity-50"
                 >
-                  {t('documents.document_type')}
-                </label>
+                  {uploading ? (
+                    <>
+                      <Loader2 size={18} className="animate-spin" />
+                      {t('documents.uploading')}
+                    </>
+                  ) : (
+                    <>
+                      <Upload size={18} />
+                      {t('documents.upload')}
+                    </>
+                  )}
+                </button>
+              </form>
+            </section>
+          )}
 
-                <select
-                  id="document-type"
-                  value={documentType}
-                  onChange={(event) =>
-                    setDocumentType(event.target.value)
-                  }
-                  className="w-full border border-gray-300 rounded-lg p-3 bg-white"
-                >
-                  <option value="FIR">
-                    {t('documents.type_fir')}
-                  </option>
-                  <option value="IDENTITY_PROOF">
-                    {t('documents.type_identity_proof')}
-                  </option>
-                  <option value="COURT_ORDER">
-                    {t('documents.type_court_order')}
-                  </option>
-                  <option value="EVIDENCE">
-                    {t('documents.type_evidence')}
-                  </option>
-                  <option value="OTHER">
-                    {t('documents.type_other')}
-                  </option>
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="document-file"
-                  className="block text-sm font-medium text-text-primary mb-2"
-                >
-                  {t('documents.choose_file')}
-                </label>
-
-                <input
-                  id="document-file"
-                  type="file"
-                  accept=".pdf,.jpg,.jpeg,.png"
-                  onChange={(event) =>
-                    setSelectedFile(
-                      event.target.files?.[0] || null
-                    )
-                  }
-                  className="w-full text-sm"
-                />
-
-                <p className="text-xs text-text-secondary mt-2">
-                  {t('documents.accepted_formats')}
-                </p>
-              </div>
-
-              <button
-                type="submit"
-                disabled={uploading || !selectedFile}
-                className="btn-primary w-full flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                {uploading ? (
-                  <>
-                    <Loader2 size={18} className="animate-spin" />
-                    {t('documents.uploading')}
-                  </>
-                ) : (
-                  <>
-                    <Upload size={18} />
-                    {t('documents.upload')}
-                  </>
-                )}
-              </button>
-            </form>
-          </section>
+          {isLawyer && (
+            <div className="card p-4 text-sm text-text-secondary">
+              You can view and download documents for your assigned
+              cases. Document uploads and verification are handled by
+              authorized roles.
+            </div>
+          )}
 
           <section className="space-y-4">
             <h2 className="text-lg font-bold text-text-primary">
@@ -441,6 +539,30 @@ export const Documents: React.FC = () => {
                       <Download size={16} />
                       {t('documents.download')}
                     </button>
+
+                    {canVerify && !doc.isVerified && (
+                      <button
+                        type="button"
+                        onClick={() => handleVerify(doc)}
+                        disabled={verifyingDocumentId === doc.id}
+                        className="w-full flex items-center justify-center gap-2 rounded-lg border border-green-600 text-green-700 py-2 text-sm font-medium hover:bg-green-50 disabled:opacity-50"
+                      >
+                        {verifyingDocumentId === doc.id ? (
+                          <>
+                            <Loader2
+                              size={16}
+                              className="animate-spin"
+                            />
+                            Verifying...
+                          </>
+                        ) : (
+                          <>
+                            <ShieldCheck size={16} />
+                            Verify Document
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>

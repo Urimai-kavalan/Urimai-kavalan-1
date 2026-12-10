@@ -5,26 +5,41 @@ import { generateToken } from '../src/utils/auth';
 import { prisma } from '../src/db/prisma';
 import { Role, LegalSourceReviewStatus } from '@prisma/client';
 
+const p = prisma as any;
+
 describe('Legal Sources API', () => {
   const reviewerToken = generateToken({
     userId: 'reviewer-1',
-    role: Role.LEGAL_REVIEWER
-  } as any);
+    role: Role.LEGAL_REVIEWER,
+    districtId: null,
+  });
 
   const citizenToken = generateToken({
     userId: 'citizen-1',
-    role: Role.CITIZEN
-  } as any);
+    role: Role.CITIZEN,
+    districtId: null,
+  });
 
   const sourceId = 'legal-source-1';
 
   const activeReviewer = {
+    id: 'reviewer-1',
     role: Role.LEGAL_REVIEWER,
-    isActive: true
+    districtId: null,
+    isActive: true,
+  };
+
+  const pendingSource = {
+    id: sourceId,
+    officialUrl: 'https://example.gov.in/legal-source',
+    reviewStatus: LegalSourceReviewStatus.PENDING,
+    chunks: [{ id: 'chunk-1' }],
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
+
+    p.user.findUnique.mockResolvedValue(activeReviewer);
   });
 
   it('rejects unauthenticated source listing', async () => {
@@ -35,7 +50,7 @@ describe('Legal Sources API', () => {
   });
 
   it('allows authenticated users to list legal sources', async () => {
-    vi.mocked(prisma.legalSource.findMany).mockResolvedValue([] as any);
+    p.legalSource.findMany.mockResolvedValue([]);
 
     const response = await request(app)
       .get('/api/legal-sources')
@@ -51,14 +66,16 @@ describe('Legal Sources API', () => {
       .send({ decision: 'APPROVED' });
 
     expect(response.status).toBe(401);
-    expect(prisma.legalSource.update).not.toHaveBeenCalled();
+    expect(p.legalSource.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects users who are not legal reviewers', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+    p.user.findUnique.mockResolvedValue({
+      id: 'citizen-1',
       role: Role.CITIZEN,
-      isActive: true
-    } as any);
+      districtId: null,
+      isActive: true,
+    });
 
     const response = await request(app)
       .post(`/api/legal-sources/${sourceId}/review`)
@@ -66,44 +83,38 @@ describe('Legal Sources API', () => {
       .send({ decision: 'APPROVED' });
 
     expect(response.status).toBe(403);
-    expect(prisma.legalSource.update).not.toHaveBeenCalled();
+    expect(p.legalSource.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects inactive legal reviewers', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+    p.user.findUnique.mockResolvedValue({
+      id: 'reviewer-1',
       role: Role.LEGAL_REVIEWER,
-      isActive: false
-    } as any);
+      districtId: null,
+      isActive: false,
+    });
 
     const response = await request(app)
       .post(`/api/legal-sources/${sourceId}/review`)
       .set('Authorization', `Bearer ${reviewerToken}`)
       .send({ decision: 'APPROVED' });
 
-    expect(response.status).toBe(403);
-    expect(prisma.legalSource.update).not.toHaveBeenCalled();
+    expect(response.status).toBe(401);
+    expect(p.legalSource.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects invalid review decisions', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue(
-      activeReviewer as any
-    );
-
     const response = await request(app)
       .post(`/api/legal-sources/${sourceId}/review`)
       .set('Authorization', `Bearer ${reviewerToken}`)
       .send({ decision: 'PENDING' });
 
     expect(response.status).toBe(400);
-    expect(prisma.legalSource.update).not.toHaveBeenCalled();
+    expect(p.legalSource.updateMany).not.toHaveBeenCalled();
   });
 
   it('returns 404 when the legal source does not exist', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue(
-      activeReviewer as any
-    );
-
-    vi.mocked(prisma.legalSource.findUnique).mockResolvedValue(null);
+    p.legalSource.findUnique.mockResolvedValue(null);
 
     const response = await request(app)
       .post(`/api/legal-sources/${sourceId}/review`)
@@ -111,97 +122,97 @@ describe('Legal Sources API', () => {
       .send({ decision: 'APPROVED' });
 
     expect(response.status).toBe(404);
-    expect(prisma.legalSource.update).not.toHaveBeenCalled();
+    expect(p.legalSource.updateMany).not.toHaveBeenCalled();
   });
 
   it('allows an active legal reviewer to approve a source', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue(
-      activeReviewer as any
-    );
+    p.legalSource.findUnique
+      .mockResolvedValueOnce(pendingSource)
+      .mockResolvedValueOnce({
+        id: sourceId,
+        title: 'Verified Legal Source',
+        version: '1.0',
+        verified: true,
+        reviewStatus: LegalSourceReviewStatus.APPROVED,
+        verifiedBy: 'reviewer-1',
+        verifiedAt: new Date(),
+        verificationNote: 'Source checked and approved',
+      });
 
-   vi.mocked(prisma.legalSource.findUnique).mockResolvedValue({
-  id: sourceId,
-  officialUrl: 'https://example.gov.in/legal-source',
-  chunks: [{ id: 'chunk-1' }]
-} as any);
-
-    vi.mocked(prisma.legalSource.update).mockResolvedValue({
-      id: sourceId,
-      title: 'Verified Legal Source',
-      version: '1.0',
-      verified: true,
-      reviewStatus: LegalSourceReviewStatus.APPROVED,
-      verifiedBy: 'reviewer-1',
-      verifiedAt: new Date(),
-      verificationNote: 'Source checked and approved'
-    } as any);
+    p.legalSource.updateMany.mockResolvedValue({
+      count: 1,
+    });
 
     const response = await request(app)
       .post(`/api/legal-sources/${sourceId}/review`)
       .set('Authorization', `Bearer ${reviewerToken}`)
       .send({
         decision: 'APPROVED',
-        note: 'Source checked and approved'
+        note: 'Source checked and approved',
       });
 
     expect(response.status).toBe(200);
     expect(response.body.source.verified).toBe(true);
     expect(response.body.source.reviewStatus).toBe('APPROVED');
 
-    expect(prisma.legalSource.update).toHaveBeenCalledWith(
+    expect(p.legalSource.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: sourceId },
+        where: {
+          id: sourceId,
+          reviewStatus: LegalSourceReviewStatus.PENDING,
+        },
         data: expect.objectContaining({
           verified: true,
           reviewStatus: LegalSourceReviewStatus.APPROVED,
           verifiedBy: 'reviewer-1',
-          verificationNote: 'Source checked and approved'
-        })
+          verificationNote: 'Source checked and approved',
+        }),
       })
     );
   });
 
   it('allows an active legal reviewer to reject a source', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue(
-      activeReviewer as any
-    );
+    p.legalSource.findUnique
+      .mockResolvedValueOnce(pendingSource)
+      .mockResolvedValueOnce({
+        id: sourceId,
+        title: 'Rejected Legal Source',
+        version: '1.0',
+        verified: false,
+        reviewStatus: LegalSourceReviewStatus.REJECTED,
+        verifiedBy: 'reviewer-1',
+        verifiedAt: new Date(),
+        verificationNote: 'Source requires correction',
+      });
 
-    vi.mocked(prisma.legalSource.findUnique).mockResolvedValue({
-      id: sourceId
-    } as any);
-
-    vi.mocked(prisma.legalSource.update).mockResolvedValue({
-      id: sourceId,
-      title: 'Rejected Legal Source',
-      version: '1.0',
-      verified: false,
-      reviewStatus: LegalSourceReviewStatus.REJECTED,
-      verifiedBy: 'reviewer-1',
-      verifiedAt: new Date(),
-      verificationNote: 'Source requires correction'
-    } as any);
+    p.legalSource.updateMany.mockResolvedValue({
+      count: 1,
+    });
 
     const response = await request(app)
       .post(`/api/legal-sources/${sourceId}/review`)
       .set('Authorization', `Bearer ${reviewerToken}`)
       .send({
         decision: 'REJECTED',
-        note: 'Source requires correction'
+        note: 'Source requires correction',
       });
 
     expect(response.status).toBe(200);
     expect(response.body.source.verified).toBe(false);
     expect(response.body.source.reviewStatus).toBe('REJECTED');
 
-    expect(prisma.legalSource.update).toHaveBeenCalledWith(
+    expect(p.legalSource.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: sourceId },
+        where: {
+          id: sourceId,
+          reviewStatus: LegalSourceReviewStatus.PENDING,
+        },
         data: expect.objectContaining({
           verified: false,
           reviewStatus: LegalSourceReviewStatus.REJECTED,
           verifiedBy: 'reviewer-1',
-          verificationNote: 'Source requires correction'
-        })
+          verificationNote: 'Source requires correction',
+        }),
       })
     );
   });

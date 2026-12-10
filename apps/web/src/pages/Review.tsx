@@ -1,325 +1,755 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { fetchApi } from '../utils/api';
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
+  FileText,
+  RefreshCw,
+  Scale,
+} from 'lucide-react';
 import { useAuth } from '../context/useAuth';
+import { useLanguage } from '../context/useLanguage';
+import { fetchApi } from '../utils/api';
 
-type Overall = 'ELIGIBLE_NOW' | 'ELIGIBLE_SOON' | 'NOT_ELIGIBLE' | 'NEEDS_DATA';
+type ReviewDecision = 'CONFIRMED' | 'OVERRIDDEN';
 
 interface Finding {
-  rule: string;
-  status: string;
-  eligibleFrom?: string;
-  reasons: string[];
-  citations: string[];
+  ruleId?: string;
+  title?: string;
+  rule?: string;
+  status?: string;
+  result?: string;
+  explanation?: string;
+  reason?: string;
+  source?: string;
+  [key: string]: unknown;
 }
 
 interface Assessment {
   id: string;
-  overall: Overall;
-  createdAt: string;
-  result: { findings: Finding[]; warnings: string[]; rulesetVersion: string };
-  reviewDecision?: 'CONFIRMED' | 'OVERRIDDEN' | null;
-  reviewNote?: string | null;
-  overrideOverall?: Overall | null;
+  overall: string;
+  findings?: Finding[];
+  warnings?: string[];
+  reviewDecision?: string | null;
+  createdAt?: string;
+  reviewerNote?: string | null;
 }
 
 interface CaseRow {
   id: string;
   firNumber?: string | null;
+  cnrNumber?: string | null;
   policeStation: string;
+  districtId: string;
   status: string;
   createdAt: string;
-  family?: { phoneNumber: string };
   accused?: {
     id: string;
     name: string;
-    dataVerified: boolean;
     custodyStartDate?: string | null;
-    offences: { id: string; act: string; section: string; isBailable?: boolean | null; maxSentenceYears?: number | null }[];
+    dataVerified?: boolean;
+    offences?: {
+      id: string;
+      act: string;
+      section: string;
+      isBailable?: boolean | null;
+      maxSentenceYears?: number | null;
+      punishableWithDeathOrLife?: boolean;
+    }[];
   } | null;
+  documents?: {
+    id: string;
+    documentType: string;
+    isVerified: boolean;
+    uploadedAt?: string;
+  }[];
   assessments?: Assessment[];
 }
 
-const REVIEWER_ROLES = ['PLV', 'LAWYER','LEGAL_REVIEWER', 'SYS_ADMIN'];
-
-const OVERALL_LABEL: Record<Overall, string> = {
-  ELIGIBLE_NOW: 'May be eligible now',
-  ELIGIBLE_SOON: 'Eligible on a future date',
-  NOT_ELIGIBLE: 'Not eligible on current facts',
-  NEEDS_DATA: 'More information needed',
-};
-
-const OVERALL_STYLE: Record<Overall, string> = {
-  ELIGIBLE_NOW: 'bg-green-100 text-green-800',
-  ELIGIBLE_SOON: 'bg-blue-100 text-blue-800',
-  NOT_ELIGIBLE: 'bg-gray-200 text-gray-800',
-  NEEDS_DATA: 'bg-yellow-100 text-yellow-800',
-};
-
-const RULE_LABEL: Record<string, string> = {
-  BAILABLE_AS_OF_RIGHT: 'Bailable offence (bail as of right)',
-  BNSS_479: 'Time served (BNSS s.479)',
-  DEFAULT_BAIL: 'Default bail (BNSS s.187)',
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  ELIGIBLE_NOW: 'Eligible now',
-  ELIGIBLE_ON: 'Eligible from',
-  NOT_ELIGIBLE: 'Not eligible',
-  NOT_APPLICABLE: 'Does not apply',
-  INSUFFICIENT_DATA: 'More information needed',
-};
-
-const formatDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString('en-IN') : '');
-
-const AssessmentView: React.FC<{ caseId: string; assessment: Assessment; onChanged: () => void }> = ({
-  caseId,
-  assessment,
-  onChanged,
-}) => {
-  const [note, setNote] = useState('');
-  const [override, setOverride] = useState<Overall>('NOT_ELIGIBLE');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  const submitReview = async (decision: 'CONFIRMED' | 'OVERRIDDEN') => {
-    setError('');
-    if (note.trim().length < 10) {
-      setError('Please write a note of at least 10 characters.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await fetchApi(`/cases/${caseId}/eligibility/${assessment.id}/review`, {
-        method: 'POST',
-        body: JSON.stringify({
-          decision,
-          note: note.trim(),
-          overrideOverall: decision === 'OVERRIDDEN' ? override : undefined,
-        }),
-      });
-      setNote('');
-      onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the review.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="mt-4 border rounded-lg p-4 bg-bg-base space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className={`text-xs font-bold px-2 py-1 rounded-full ${OVERALL_STYLE[assessment.overall]}`}>
-          {OVERALL_LABEL[assessment.overall]}
-        </span>
-        <span className="text-xs text-text-secondary">
-          Draft rules {assessment.result.rulesetVersion}, checked {formatDate(assessment.createdAt)}
-        </span>
-      </div>
-
-      <ul className="space-y-2">
-        {assessment.result.findings.map((f) => (
-          <li key={f.rule} className="text-sm">
-            <p className="font-medium">
-              {RULE_LABEL[f.rule] ?? f.rule}: {STATUS_LABEL[f.status] ?? f.status}
-              {f.eligibleFrom ? ` ${formatDate(f.eligibleFrom)}` : ''}
-            </p>
-            {f.reasons.map((r, i) => (
-              <p key={i} className="text-text-secondary">{r}</p>
-            ))}
-            <p className="text-xs text-text-muted">{f.citations.join('; ')}</p>
-          </li>
-        ))}
-      </ul>
-
-      {assessment.result.warnings.length > 0 && (
-        <div className="bg-warning-bg text-warning-text text-sm p-3 rounded">
-          <p className="font-medium mb-1">Check before relying on this:</p>
-          <ul className="list-disc pl-5 space-y-1">
-            {assessment.result.warnings.map((w, i) => (
-              <li key={i}>{w}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {assessment.reviewDecision ? (
-        <div className="text-sm border-t pt-3">
-          <p className="font-medium">
-            {assessment.reviewDecision === 'CONFIRMED'
-              ? 'Reviewer confirmed this result'
-              : `Reviewer disagreed. Their result: ${assessment.overrideOverall ? OVERALL_LABEL[assessment.overrideOverall] : ''}`}
-          </p>
-          <p className="text-text-secondary">{assessment.reviewNote}</p>
-        </div>
-      ) : (
-        <div className="border-t pt-3 space-y-3">
-          <p className="text-sm font-medium">Your review (required before this is used with a family)</p>
-          <textarea
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            rows={2}
-            className="w-full border rounded-lg p-3 text-sm"
-            placeholder="What did you check, for example the remand order or FIR copy?"
-          />
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => submitReview('CONFIRMED')}
-              className="btn-primary text-sm py-2 disabled:opacity-50"
-            >
-              I agree with this result
-            </button>
-            <span className="text-sm text-text-secondary">or I disagree. My result:</span>
-            <select
-              value={override}
-              onChange={(e) => setOverride(e.target.value as Overall)}
-              className="border rounded-lg p-2 text-sm bg-white"
-            >
-              {(Object.keys(OVERALL_LABEL) as Overall[]).map((k) => (
-                <option key={k} value={k}>{OVERALL_LABEL[k]}</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => submitReview('OVERRIDDEN')}
-              className="text-sm py-2 px-3 border border-red-600 text-red-600 rounded-lg disabled:opacity-50"
-            >
-              I disagree
-            </button>
-          </div>
-          {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
-        </div>
-      )}
-    </div>
-  );
-};
-
-export const Review: React.FC = () => {
+export const Review = () => {
   const { user } = useAuth();
+  const { lang } = useLanguage();
+  const isTamil = lang === 'ta';
+
+  const isLawyer = user?.role === 'LAWYER';
+  const isPlv = user?.role === 'PLV';
+  const isAdmin = user?.role === 'SYS_ADMIN';
+
   const [cases, setCases] = useState<CaseRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [success, setSuccess] = useState('');
+  const [expandedCase, setExpandedCase] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
 
-  const allowed = !!user && REVIEWER_ROLES.includes(user.role);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [overrideValues, setOverrideValues] = useState<Record<string, string>>({});
 
-  const load = useCallback(async () => {
+  const text = {
+    title: isLawyer
+      ? isTamil ? 'சட்ட வழக்கு ஆய்வு' : 'Legal Case Review'
+      : isTamil ? 'வழக்கு சரிபார்ப்பு மற்றும் ஆய்வு' : 'Case Verification & Review',
+    description: isLawyer
+      ? isTamil
+        ? 'உங்களுக்கு ஒதுக்கப்பட்ட வழக்குகளை ஆய்வு செய்து உங்கள் சட்டக் கருத்தைப் பதிவு செய்யவும்.'
+        : 'Review your assigned cases, examine preliminary assessments and record your legal opinion.'
+      : isTamil
+        ? 'வழக்குத் தகவல்களைச் சரிபார்த்து தகுதி மதிப்பீட்டை உருவாக்கவும்.'
+        : 'Verify case information and generate preliminary eligibility assessments.',
+    loading: isTamil ? 'வழக்குகள் ஏற்றப்படுகின்றன...' : 'Loading cases...',
+    noCases: isTamil ? 'வழக்குகள் எதுவும் இல்லை' : 'No cases available',
+    noCasesDescription: isLawyer
+      ? isTamil
+        ? 'உங்களுக்கு இதுவரை வழக்குகள் ஒதுக்கப்படவில்லை.'
+        : 'No cases have been assigned to you yet.'
+      : isTamil
+        ? 'ஆய்வு செய்ய வழக்குகள் இல்லை.'
+        : 'There are no cases available for review.',
+    documents: isTamil ? 'ஆவணங்கள்' : 'Documents',
+    offences: isTamil ? 'குற்றப்பிரிவுகள்' : 'Offences',
+    assessment: isTamil ? 'தகுதி மதிப்பீடு' : 'Eligibility Assessment',
+    factsVerified: isTamil ? 'தகவல்கள் சரிபார்க்கப்பட்டன' : 'Facts Verified',
+    factsPending: isTamil ? 'தகவல்கள் நிலுவையில் உள்ளன' : 'Facts Pending Verification',
+    verify: isTamil ? 'தகவல்களைச் சரிபார்க்கவும்' : 'Verify Accused Facts',
+    generate: isTamil ? 'மதிப்பீட்டை உருவாக்கவும்' : 'Run Eligibility Assessment',
+    note: isTamil ? 'உங்கள் சட்டக் கருத்து' : 'Your Legal Opinion',
+    notePlaceholder: isTamil
+      ? 'உங்கள் ஆய்வு மற்றும் காரணங்களை குறைந்தது 10 எழுத்துகளில் பதிவு செய்யவும்.'
+      : 'Record your review and reasons (minimum 10 characters).',
+    confirm: isTamil ? 'மதிப்பீட்டை உறுதிப்படுத்தவும்' : 'Confirm Assessment',
+    override: isTamil ? 'மதிப்பீட்டை மாற்றவும்' : 'Override Assessment',
+    overrideValue: isTamil ? 'மாற்று மதிப்பீடு' : 'Override Outcome',
+    pending: isTamil ? 'ஆய்வு நிலுவையில் உள்ளது' : 'Awaiting Legal Review',
+    reviewed: isTamil ? 'ஆய்வு முடிக்கப்பட்டது' : 'Reviewed',
+    noAssessment: isTamil
+      ? 'இன்னும் தகுதி மதிப்பீடு உருவாக்கப்படவில்லை.'
+      : 'No eligibility assessment has been generated yet.',
+    aiNotice: isTamil
+      ? 'AI மதிப்பீடு ஒரு ஆரம்ப உதவி மட்டுமே. இறுதி சட்ட முடிவை மனித ஆய்வாளர் எடுக்க வேண்டும்.'
+      : 'AI assessments are preliminary decision-support information. They are not final legal decisions.',
+  };
+
+  const loadCases = async () => {
+    setLoading(true);
+    setError('');
+
     try {
-      const data = await fetchApi('/cases');
-      setCases(data.cases);
-      setError('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load cases.');
+      const endpoint = isLawyer ? '/cases/assigned' : '/cases';
+      const data = await fetchApi(endpoint);
+      setCases(data.cases || []);
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          (isTamil ? 'வழக்குகளைப் பெற முடியவில்லை.' : 'Unable to load cases.')
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  };
 
   useEffect(() => {
-    if (allowed) load();
-  }, [allowed, load]);
+    if (user && (isLawyer || isPlv || isAdmin)) {
+      loadCases();
+    } else {
+      setLoading(false);
+    }
+  }, [user, isLawyer, isPlv, isAdmin, isTamil]);
 
-  const act = async (caseId: string, path: string) => {
-    setBusyId(caseId);
+  const refreshCases = async () => {
+    setSuccess('');
+    await loadCases();
+  };
+
+  const formatDate = (value?: string | null) => {
+    if (!value) return '—';
+
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+      ? '—'
+      : date.toLocaleDateString(isTamil ? 'ta-IN' : 'en-IN');
+  };
+
+  const verifyFacts = async (caseItem: CaseRow) => {
+    setBusy(caseItem.id);
     setError('');
+    setSuccess('');
+
     try {
-      await fetchApi(`/cases/${caseId}/${path}`, { method: 'POST' });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed.');
+      await fetchApi(`/cases/${caseItem.id}/accused/verify`, {
+        method: 'POST',
+      });
+
+      setSuccess(
+        isTamil
+          ? 'குற்றம் சாட்டப்பட்டவரின் தகவல்கள் சரிபார்க்கப்பட்டன.'
+          : 'Accused facts successfully verified.'
+      );
+
+      await loadCases();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to verify case facts.');
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   };
 
-  if (!allowed) {
-    return <div className="p-6 text-center text-text-secondary">This page is for volunteers and lawyers.</div>;
+  const generateAssessment = async (caseItem: CaseRow) => {
+    setBusy(caseItem.id);
+    setError('');
+    setSuccess('');
+
+    try {
+      await fetchApi(`/cases/${caseItem.id}/eligibility`, {
+        method: 'POST',
+      });
+
+      setSuccess(
+        isTamil
+          ? 'ஆரம்ப தகுதி மதிப்பீடு உருவாக்கப்பட்டது.'
+          : 'Preliminary eligibility assessment generated.'
+      );
+
+      await loadCases();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to generate assessment.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const submitLegalReview = async (
+    caseId: string,
+    assessment: Assessment,
+    decision: ReviewDecision
+  ) => {
+    const note = notes[assessment.id]?.trim() || '';
+    const overrideOverall = overrideValues[assessment.id]?.trim() || '';
+
+    if (note.length < 10) {
+      setError(
+        isTamil
+          ? 'குறைந்தது 10 எழுத்துகள் கொண்ட கருத்தை உள்ளிடவும்.'
+          : 'Please enter a legal opinion of at least 10 characters.'
+      );
+      return;
+    }
+
+    if (decision === 'OVERRIDDEN' && !overrideOverall) {
+      setError(
+        isTamil
+          ? 'மாற்று மதிப்பீட்டை உள்ளிடவும்.'
+          : 'Please enter the revised assessment outcome.'
+      );
+      return;
+    }
+
+    setBusy(assessment.id);
+    setError('');
+    setSuccess('');
+
+    try {
+      await fetchApi(
+        `/cases/${caseId}/eligibility/${assessment.id}/review`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            decision,
+            note,
+            overrideOverall:
+              decision === 'OVERRIDDEN' ? overrideOverall : undefined,
+          }),
+        }
+      );
+
+      setSuccess(
+        decision === 'CONFIRMED'
+          ? isTamil
+            ? 'மதிப்பீடு உறுதிப்படுத்தப்பட்டது.'
+            : 'Assessment confirmed successfully.'
+          : isTamil
+            ? 'மதிப்பீடு மாற்றப்பட்டது.'
+            : 'Assessment overridden successfully.'
+      );
+
+      setNotes((current) => ({
+        ...current,
+        [assessment.id]: '',
+      }));
+
+      setOverrideValues((current) => ({
+        ...current,
+        [assessment.id]: '',
+      }));
+
+      await loadCases();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to submit legal review.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // PART 2 STARTS BELOW THIS LINE
+  if (!isLawyer && !isPlv && !isAdmin) {
+    return (
+      <div className="max-w-5xl mx-auto p-6">
+        <div className="rounded-xl border bg-white p-8 text-center">
+          <AlertCircle className="mx-auto mb-3 text-red-500" size={36} />
+          <h2 className="text-xl font-semibold">
+            {isTamil ? 'அணுகல் மறுக்கப்பட்டது' : 'Access Restricted'}
+          </h2>
+          <p className="mt-2 text-text-secondary">
+            {isTamil
+              ? 'இந்தப் பக்கத்தைப் பார்க்க உங்களுக்கு அனுமதி இல்லை.'
+              : 'You do not have permission to access this page.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="max-w-6xl mx-auto p-6 text-center">
+        {text.loading}
+      </div>
+    );
   }
 
   return (
-    <div className="max-w-4xl mx-auto p-4 space-y-4">
-      <header>
-        <h1 className="text-2xl font-bold text-text-primary mb-1">Case review</h1>
-        <p className="text-text-secondary">
-          Cases in your district. The eligibility check is a draft aid: a person must confirm every result.
-        </p>
+    <div className="max-w-6xl mx-auto p-6 space-y-6">
+      <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-3">
+            <Scale className="text-primary" size={28} />
+            <h1 className="text-2xl font-bold text-primary">
+              {text.title}
+            </h1>
+          </div>
+          <p className="text-text-secondary mt-2">
+            {text.description}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={refreshCases}
+          disabled={loading}
+          className="inline-flex items-center justify-center gap-2 border rounded-lg px-4 py-2 hover:bg-gray-50"
+        >
+          <RefreshCw size={16} />
+          {isTamil ? 'புதுப்பிக்கவும்' : 'Refresh'}
+        </button>
       </header>
 
-      {error && <p className="text-red-600" role="alert">{error}</p>}
-      {loading && <p className="text-text-muted">Loading...</p>}
-      {!loading && cases.length === 0 && <p className="text-text-muted">No cases in your district yet.</p>}
+      {isLawyer && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+          <div className="flex items-start gap-3">
+            <Scale size={20} className="shrink-0 mt-0.5" />
+            <p>{text.aiNotice}</p>
+          </div>
+        </div>
+      )}
 
-      {cases.map((c) => {
-        const latest = c.assessments?.[0];
-        return (
-          <div key={c.id} className="card p-4">
-            <div className="flex flex-wrap justify-between gap-2">
-              <div>
-                <p className="font-bold text-text-primary">
-                  {c.accused?.name ?? 'Name not given'}
-                  {c.firNumber ? `, FIR ${c.firNumber}` : ''}
-                </p>
-                <p className="text-sm text-text-secondary">
-                  {c.policeStation}. Family contact: {c.family?.phoneNumber ?? 'n/a'}. Registered {formatDate(c.createdAt)}
-                </p>
-              </div>
-              {c.accused && (
-                <span
-                  className={`h-fit text-xs font-bold px-2 py-1 rounded-full ${
-                    c.accused.dataVerified ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
-                  }`}
-                >
-                  {c.accused.dataVerified ? 'Facts verified' : 'Facts not yet verified'}
-                </span>
-              )}
-            </div>
+      {error && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 text-red-700 p-4"
+        >
+          {error}
+        </div>
+      )}
 
-            {c.accused ? (
-              <>
-                <p className="text-sm mt-2">
-                  Arrest date: {c.accused.custodyStartDate ? formatDate(c.accused.custodyStartDate) : 'not given'}.
-                  Offences:{' '}
-                  {c.accused.offences.length
-                    ? c.accused.offences
-                        .map((o) => `${o.act} ${o.section}${o.maxSentenceYears ? ` (max ${o.maxSentenceYears} yrs)` : ''}`)
-                        .join(', ')
-                    : 'none entered'}
-                </p>
+      {success && (
+        <div
+          role="status"
+          className="rounded-lg border border-green-200 bg-green-50 text-green-700 p-4"
+        >
+          {success}
+        </div>
+      )}
 
-                <div className="flex flex-wrap gap-3 mt-3">
-                  {!c.accused.dataVerified && (
-                    <button
-                      type="button"
-                      disabled={busyId === c.id}
-                      onClick={() => act(c.id, 'accused/verify')}
-                      className="text-sm py-2 px-3 border border-primary text-primary rounded-lg disabled:opacity-50"
-                    >
-                      I have checked these facts against the documents
-                    </button>
-                  )}
+      {cases.length === 0 ? (
+        <div className="rounded-xl border bg-white p-10 text-center">
+          <FileText size={38} className="mx-auto text-gray-400 mb-4" />
+          <h2 className="text-lg font-semibold">{text.noCases}</h2>
+          <p className="text-sm text-text-secondary mt-2">
+            {text.noCasesDescription}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {cases.map((caseItem) => {
+            const expanded = expandedCase === caseItem.id;
+            const latestAssessment = caseItem.assessments?.[0];
+
+            return (
+              <article
+                key={caseItem.id}
+                className="rounded-xl border border-gray-200 bg-white shadow-sm overflow-hidden"
+              >
+                <div className="p-5">
+                  <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3">
+                    <div>
+                      <h2 className="text-lg font-semibold text-primary">
+                        {caseItem.accused?.name || 'Accused details unavailable'}
+                      </h2>
+                      <p className="text-sm text-text-secondary mt-1">
+                        FIR: {caseItem.firNumber || '—'}
+                      </p>
+                      <p className="text-sm text-text-secondary">
+                        CNR: {caseItem.cnrNumber || '—'}
+                      </p>
+                      <p className="text-sm text-text-secondary">
+                        {caseItem.policeStation}
+                      </p>
+                    </div>
+
+                    <span className="rounded-full bg-blue-50 text-blue-700 px-3 py-1 text-xs self-start">
+                      {caseItem.status}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 mt-5 text-sm">
+                    <div>
+                      <p className="text-text-secondary">
+                        {isTamil ? 'மாவட்டம்' : 'District'}
+                      </p>
+                      <p className="font-medium">{caseItem.districtId}</p>
+                    </div>
+                    <div>
+                      <p className="text-text-secondary">
+                        {isTamil ? 'பதிவு தேதி' : 'Registered On'}
+                      </p>
+                      <p className="font-medium">
+                        {formatDate(caseItem.createdAt)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-text-secondary">{text.documents}</p>
+                      <p className="font-medium">
+                        {caseItem.documents?.length ?? 0}
+                      </p>
+                    </div>
+                  </div>
+
                   <button
                     type="button"
-                    disabled={busyId === c.id}
-                    onClick={() => act(c.id, 'eligibility')}
-                    className="btn-primary text-sm py-2 disabled:opacity-50"
+                    onClick={() =>
+                      setExpandedCase(expanded ? null : caseItem.id)
+                    }
+                    className="mt-5 flex items-center gap-2 text-primary font-medium"
                   >
-                    {latest ? 'Run the check again' : 'Run eligibility check'}
+                    {expanded
+                      ? isTamil ? 'விவரங்களை மறைக்கவும்' : 'Hide Details'
+                      : isTamil ? 'விவரங்களைப் பார்க்கவும்' : 'View Details'}
+                    {expanded ? (
+                      <ChevronUp size={18} />
+                    ) : (
+                      <ChevronDown size={18} />
+                    )}
                   </button>
                 </div>
 
-                {latest && <AssessmentView caseId={c.id} assessment={latest} onChanged={load} />}
-              </>
-            ) : (
-              <p className="text-sm text-text-muted mt-2">
-                No details about the person in custody were entered, so no check can be run.
-              </p>
-            )}
-          </div>
-        );
-      })}
+                {expanded && (
+                  <div className="border-t bg-gray-50 p-5 space-y-6">
+                    <section>
+                      <h3 className="font-semibold mb-3">
+                        {isTamil ? 'வழக்கு விவரங்கள்' : 'Case Information'}
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                        <p><strong>Case ID:</strong> {caseItem.id}</p>
+                        <p><strong>FIR:</strong> {caseItem.firNumber || '—'}</p>
+                        <p><strong>CNR:</strong> {caseItem.cnrNumber || '—'}</p>
+                        <p><strong>Police Station:</strong> {caseItem.policeStation}</p>
+                        <p><strong>District:</strong> {caseItem.districtId}</p>
+                        <p>
+                          <strong>Facts Verified:</strong>{' '}
+                          {caseItem.accused?.dataVerified ? 'Yes' : 'No'}
+                        </p>
+                      </div>
+                    </section>
+
+                    {caseItem.accused && (
+                      <section>
+                        <h3 className="font-semibold mb-3">
+                          {isTamil ? 'குற்றம் சாட்டப்பட்டவர்' : 'Accused Information'}
+                        </h3>
+                        <p className="text-sm">
+                          <strong>Name:</strong> {caseItem.accused.name}
+                        </p>
+                        <p className="text-sm mt-1">
+                          <strong>Custody Start:</strong>{' '}
+                          {formatDate(caseItem.accused.custodyStartDate)}
+                        </p>
+                        <p className="text-sm mt-1">
+                          <strong>{text.factsVerified}:</strong>{' '}
+                          {caseItem.accused.dataVerified ? 'Yes' : 'No'}
+                        </p>
+                      </section>
+                    )}
+
+                    <section>
+                      <h3 className="font-semibold mb-3">{text.offences}</h3>
+                      {caseItem.accused?.offences?.length ? (
+                        <div className="space-y-2">
+                          {caseItem.accused.offences.map((offence) => (
+                            <div
+                              key={offence.id}
+                              className="rounded-lg border bg-white p-3 text-sm"
+                            >
+                              <p><strong>Act:</strong> {offence.act}</p>
+                              <p><strong>Section:</strong> {offence.section}</p>
+                              <p>
+                                <strong>Bailable:</strong>{' '}
+                                {offence.isBailable == null
+                                  ? 'Unknown'
+                                  : offence.isBailable ? 'Yes' : 'No'}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-sm text-text-secondary">
+                          {isTamil ? 'குற்றப்பிரிவுகள் இல்லை.' : 'No offences recorded.'}
+                        </p>
+                      )}
+                    </section>
+
+                    <section>
+                      <h3 className="font-semibold mb-3">{text.documents}</h3>
+                      {caseItem.documents?.length ? (
+                        <div className="space-y-2">
+                          {caseItem.documents.map((document) => (
+                            <div
+                              key={document.id}
+                              className="flex justify-between gap-3 rounded-lg border bg-white p-3 text-sm"
+                            >
+                              <span>{document.documentType}</span>
+                              <span className={document.isVerified ? 'text-green-700' : 'text-amber-700'}>
+                                {document.isVerified
+                                  ? isTamil ? 'சரிபார்க்கப்பட்டது' : 'Verified'
+                                  : isTamil ? 'நிலுவையில்' : 'Pending'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-sm text-text-secondary">
+                          No documents available.
+                        </p>
+                      )}
+                    </section>
+
+                    {!isLawyer && (
+                      <section className="flex flex-wrap gap-3">
+                        {!caseItem.accused?.dataVerified && (
+                          <button
+                            type="button"
+                            disabled={busy === caseItem.id}
+                            onClick={() => verifyFacts(caseItem)}
+                            className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
+                          >
+                            <CheckCircle size={16} />
+                            {busy === caseItem.id ? '...' : text.verify}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={busy === caseItem.id}
+                          onClick={() => generateAssessment(caseItem)}
+                          className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
+                        >
+                          <ClipboardCheck size={16} />
+                          {busy === caseItem.id ? '...' : text.generate}
+                        </button>
+                      </section>
+                    )}
+
+                    <section className="space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <h3 className="font-semibold">{text.assessment}</h3>
+                        {latestAssessment && (
+                          <span className="text-xs rounded-full bg-gray-100 px-3 py-1">
+                            {latestAssessment.reviewDecision || text.pending}
+                          </span>
+                        )}
+                      </div>
+
+                      {!latestAssessment ? (
+                        <p className="text-sm text-text-secondary">
+                          {text.noAssessment}
+                        </p>
+                      ) : (
+                        <div className="rounded-lg border bg-white p-4 space-y-4">
+                          <div>
+                            <p className="text-xs text-text-secondary">
+                              {isTamil ? 'மதிப்பீட்டு முடிவு' : 'Preliminary Outcome'}
+                            </p>
+                            <p className="font-semibold mt-1">
+                              {latestAssessment.overall}
+                            </p>
+                          </div>
+
+                          {latestAssessment.findings?.length ? (
+                            <div>
+                              <h4 className="font-medium text-sm mb-2">
+                                {isTamil ? 'கண்டறிதல்கள்' : 'Findings'}
+                              </h4>
+                              <div className="space-y-2">
+                                {latestAssessment.findings.map((finding, index) => (
+                                  <div
+                                    key={finding.ruleId || index}
+                                    className="rounded-lg bg-gray-50 p-3 text-sm"
+                                  >
+                                    <p className="font-medium">
+                                      {finding.title || finding.rule || finding.ruleId || `Finding ${index + 1}`}
+                                    </p>
+                                    {finding.status && (
+                                      <p className="mt-1">
+                                        <strong>Status:</strong> {finding.status}
+                                      </p>
+                                    )}
+                                    {finding.result && (
+                                      <p className="mt-1">
+                                        <strong>Result:</strong> {finding.result}
+                                      </p>
+                                    )}
+                                    {(finding.explanation || finding.reason) && (
+                                      <p className="mt-1 text-text-secondary">
+                                        {finding.explanation || finding.reason}
+                                      </p>
+                                    )}
+                                    {finding.source && (
+                                      <p className="mt-1 text-xs text-text-secondary">
+                                        Source: {finding.source}
+                                      </p>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {latestAssessment.warnings?.length ? (
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                              <h4 className="font-medium text-sm text-amber-900">
+                                {isTamil ? 'எச்சரிக்கைகள்' : 'Warnings'}
+                              </h4>
+                              <ul className="list-disc pl-5 mt-2 text-sm text-amber-900 space-y-1">
+                                {latestAssessment.warnings.map((warning, index) => (
+                                  <li key={index}>{warning}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+
+                          {isLawyer && !latestAssessment.reviewDecision && (
+                            <div className="border-t pt-4 space-y-3">
+                              <h4 className="font-semibold">
+                                {isTamil ? 'சட்ட ஆய்வு' : 'Record Legal Review'}
+                              </h4>
+
+                              <label className="block text-sm font-medium">
+                                {text.note}
+                              </label>
+                              <textarea
+                                value={notes[latestAssessment.id] || ''}
+                                onChange={(event) =>
+                                  setNotes((current) => ({
+                                    ...current,
+                                    [latestAssessment.id]: event.target.value,
+                                  }))
+                                }
+                                rows={4}
+                                minLength={10}
+                                placeholder={text.notePlaceholder}
+                                className="w-full rounded-lg border border-gray-300 p-3 text-sm"
+                              />
+
+                              <label className="block text-sm font-medium">
+                                {text.overrideValue}
+                              </label>
+                              <select
+  value={overrideValues[latestAssessment.id] || ''}
+  onChange={(e) =>
+    setOverrideValues((prev) => ({
+      ...prev,
+      [latestAssessment.id]: e.target.value,
+    }))
+  }
+  disabled={busy === latestAssessment.id}
+  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+>
+  <option value="">Select override outcome</option>
+  <option value="ELIGIBLE_NOW">Eligible Now</option>
+  <option value="ELIGIBLE_SOON">Eligible Soon</option>
+  <option value="NOT_ELIGIBLE">Not Eligible</option>
+  <option value="NEEDS_DATA">Needs Data</option>
+</select>
+                              <div className="flex flex-wrap gap-3">
+                                <button
+                                  type="button"
+                                  disabled={busy === latestAssessment.id}
+                                  onClick={() =>
+                                    submitLegalReview(
+                                      caseItem.id,
+                                      latestAssessment,
+                                      'CONFIRMED'
+                                    )
+                                  }
+                                  className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
+                                >
+                                  <CheckCircle size={16} />
+                                  {text.confirm}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={busy === latestAssessment.id}
+                                  onClick={() =>
+                                    submitLegalReview(
+                                      caseItem.id,
+                                      latestAssessment,
+                                      'OVERRIDDEN'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-2 rounded-lg border border-amber-400 bg-amber-50 px-4 py-2 font-medium text-amber-900 disabled:opacity-50"
+                                >
+                                  <AlertCircle size={16} />
+                                  {text.override}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {latestAssessment.reviewDecision && (
+                            <div className="rounded-lg bg-green-50 border border-green-200 p-3 text-sm text-green-800">
+                              <p className="font-medium">
+                                {text.reviewed}: {latestAssessment.reviewDecision}
+                                </p>
+                              {latestAssessment.reviewerNote && (
+                                <p className="mt-1">
+                                  {latestAssessment.reviewerNote}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
+
+export default Review;

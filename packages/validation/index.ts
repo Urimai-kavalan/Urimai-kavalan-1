@@ -7,9 +7,13 @@ export const loginSchema = z.object({
 });
 
 export const registerSchema = z.object({
-  phoneNumber: z.string().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(72, 'Password is too long'),
-  districtId: z.string().min(1).optional(),
+  phoneNumber: z.string().regex(
+    /^[6-9]\d{9}$/,
+    'Enter a valid 10-digit Indian mobile number'
+  ),
+  password: z.string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(72, 'Password is too long'),
   languagePref: z.enum(['ta', 'en']).default('ta'),
 });
 
@@ -47,10 +51,23 @@ export const aiOverrideSchema = z.object({
 export const eligibilityReviewSchema = z
   .object({
     decision: z.enum(['CONFIRMED', 'OVERRIDDEN']),
-    note: z.string().min(10, 'Note must be at least 10 characters'),
-    overrideOverall: z.enum(['ELIGIBLE_NOW', 'ELIGIBLE_SOON', 'NOT_ELIGIBLE', 'NEEDS_DATA']).optional(),
+    note: z.string()
+      .trim()
+      .min(10, 'Note must be at least 10 characters'),
+    overrideOverall: z.enum([
+      'ELIGIBLE_NOW',
+      'ELIGIBLE_SOON',
+      'NOT_ELIGIBLE',
+      'NEEDS_DATA'
+    ]).optional(),
   })
-  .refine((d) => d.decision !== 'OVERRIDDEN' || !!d.overrideOverall, {
-    message: 'overrideOverall is required when decision is OVERRIDDEN',
-    path: ['overrideOverall'],
-  });
+  .refine(
+    (data) =>
+      data.decision === 'OVERRIDDEN'
+        ? !!data.overrideOverall
+        : data.overrideOverall === undefined,
+    {
+      message: 'overrideOverall is required only when decision is OVERRIDDEN',
+      path: ['overrideOverall'],
+    }
+  );
