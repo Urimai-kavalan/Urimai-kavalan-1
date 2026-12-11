@@ -558,12 +558,14 @@ router.get(
     next: NextFunction
   ) => {
     try {
-      const lawyerId = req.user!.userId;
+      const scope = reviewerCaseScope(req.user!);
+
+      if (!scope) {
+        return res.status(403).json(NO_DISTRICT);
+      }
 
       const cases = await prisma.case.findMany({
-        where: {
-          assignedLawyerId: lawyerId
-        },
+        where: scope,
         include: {
           accused: {
             include: {

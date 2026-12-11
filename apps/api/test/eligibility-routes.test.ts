@@ -77,6 +77,48 @@ const setUser = (
   };
 };
 
+describe('GET /api/cases/assigned', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setUser('lawyer-1', 'LAWYER');
+  });
+
+  it('limits results to the authenticated Lawyer and their district', async () => {
+    p.case.findMany.mockResolvedValue([{ id: 'case-1' }]);
+
+    const res = await request(app).get('/api/cases/assigned');
+
+    expect(res.status).toBe(200);
+    expect(res.body.cases).toEqual([{ id: 'case-1' }]);
+    expect(p.case.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          districtId: 'chennai-01',
+          assignedLawyerId: 'lawyer-1',
+        },
+      })
+    );
+  });
+
+  it('refuses a Lawyer without a district', async () => {
+    setUser('lawyer-1', 'LAWYER', null);
+
+    const res = await request(app).get('/api/cases/assigned');
+
+    expect(res.status).toBe(403);
+    expect(p.case.findMany).not.toHaveBeenCalled();
+  });
+
+  it('denies non-Lawyer access', async () => {
+    setUser('plv-1', 'PLV');
+
+    const res = await request(app).get('/api/cases/assigned');
+
+    expect(res.status).toBe(403);
+    expect(p.case.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('POST /api/cases/:id/eligibility', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -311,6 +353,16 @@ describe('POST /api/cases/:id/eligibility/:assessmentId/review', () => {
 
     expect(res.status).toBe(200);
 
+    expect(p.eligibilityAssessment.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'asm-1',
+        caseId: 'case-1',
+        caseRecord: {
+          districtId: 'chennai-01',
+          assignedLawyerId: 'lawyer-1',
+        },
+      },
+    });
     expect(
       p.eligibilityAssessment.updateMany
     ).toHaveBeenCalledTimes(1);
@@ -330,6 +382,16 @@ describe('POST /api/cases/:id/eligibility/:assessmentId/review', () => {
       });
 
     expect(res.status).toBe(404);
+    expect(p.eligibilityAssessment.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'asm-1',
+        caseId: 'case-1',
+        caseRecord: {
+          districtId: 'chennai-01',
+          assignedLawyerId: 'lawyer-2',
+        },
+      },
+    });
     expect(p.eligibilityAssessment.updateMany).not.toHaveBeenCalled();
     expect(p.caseEvent.create).not.toHaveBeenCalled();
   });

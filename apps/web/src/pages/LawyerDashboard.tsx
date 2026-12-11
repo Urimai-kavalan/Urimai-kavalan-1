@@ -171,7 +171,7 @@ export default function LawyerDashboard() {
 
                 <div className="mt-4">
                   <Link
-                    to="/cases"
+                    to="/review"
                     className="inline-block rounded-md bg-blue-600 px-4 py-2 text-sm text-white"
                   >
                     View Cases

@@ -16,25 +16,26 @@ import { fetchApi } from '../utils/api';
 type ReviewDecision = 'CONFIRMED' | 'OVERRIDDEN';
 
 interface Finding {
-  ruleId?: string;
-  title?: string;
-  rule?: string;
-  status?: string;
-  result?: string;
-  explanation?: string;
-  reason?: string;
-  source?: string;
-  [key: string]: unknown;
+  rule: string;
+  status: string;
+  reasons: string[];
+  citations: string[];
+  eligibleFrom?: string;
+}
+
+interface AssessmentResult {
+  findings?: Finding[];
+  warnings?: string[];
 }
 
 interface Assessment {
   id: string;
   overall: string;
-  findings?: Finding[];
-  warnings?: string[];
+  result?: AssessmentResult | null;
   reviewDecision?: string | null;
   createdAt?: string;
-  reviewerNote?: string | null;
+  reviewNote?: string | null;
+  overrideOverall?: string | null;
 }
 
 interface CaseRow {
@@ -594,39 +595,47 @@ export const Review = () => {
                             </p>
                           </div>
 
-                          {latestAssessment.findings?.length ? (
+                          {latestAssessment.result?.findings?.length ? (
                             <div>
                               <h4 className="font-medium text-sm mb-2">
                                 {isTamil ? 'கண்டறிதல்கள்' : 'Findings'}
                               </h4>
                               <div className="space-y-2">
-                                {latestAssessment.findings.map((finding, index) => (
+                                {latestAssessment.result.findings.map((finding, index) => (
                                   <div
-                                    key={finding.ruleId || index}
+                                    key={`${finding.rule}-${index}`}
                                     className="rounded-lg bg-gray-50 p-3 text-sm"
                                   >
-                                    <p className="font-medium">
-                                      {finding.title || finding.rule || finding.ruleId || `Finding ${index + 1}`}
+                                    <p className="font-medium">{finding.rule}</p>
+                                    <p className="mt-1">
+                                      <strong>Status:</strong> {finding.status}
                                     </p>
-                                    {finding.status && (
+                                    {finding.eligibleFrom && (
                                       <p className="mt-1">
-                                        <strong>Status:</strong> {finding.status}
+                                        <strong>
+                                          {isTamil ? 'தகுதி தொடங்கும் தேதி:' : 'Eligible from:'}
+                                        </strong>{' '}
+                                        {finding.eligibleFrom}
                                       </p>
                                     )}
-                                    {finding.result && (
-                                      <p className="mt-1">
-                                        <strong>Result:</strong> {finding.result}
-                                      </p>
+                                    {Array.isArray(finding.reasons) &&
+                                      finding.reasons.length > 0 && (
+                                      <ul className="list-disc pl-5 mt-2 text-text-secondary space-y-1">
+                                        {finding.reasons.map((reason, reasonIndex) => (
+                                          <li key={reasonIndex}>{reason}</li>
+                                        ))}
+                                      </ul>
                                     )}
-                                    {(finding.explanation || finding.reason) && (
-                                      <p className="mt-1 text-text-secondary">
-                                        {finding.explanation || finding.reason}
-                                      </p>
-                                    )}
-                                    {finding.source && (
-                                      <p className="mt-1 text-xs text-text-secondary">
-                                        Source: {finding.source}
-                                      </p>
+                                    {Array.isArray(finding.citations) &&
+                                      finding.citations.length > 0 && (
+                                      <div className="mt-2 text-xs text-text-secondary">
+                                        <strong>{isTamil ? 'சட்ட ஆதாரங்கள்:' : 'Citations:'}</strong>
+                                        <ul className="list-disc pl-5 mt-1 space-y-1">
+                                          {finding.citations.map((citation, citationIndex) => (
+                                            <li key={citationIndex}>{citation}</li>
+                                          ))}
+                                        </ul>
+                                      </div>
                                     )}
                                   </div>
                                 ))}
@@ -634,13 +643,13 @@ export const Review = () => {
                             </div>
                           ) : null}
 
-                          {latestAssessment.warnings?.length ? (
+                          {latestAssessment.result?.warnings?.length ? (
                             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
                               <h4 className="font-medium text-sm text-amber-900">
                                 {isTamil ? 'எச்சரிக்கைகள்' : 'Warnings'}
                               </h4>
                               <ul className="list-disc pl-5 mt-2 text-sm text-amber-900 space-y-1">
-                                {latestAssessment.warnings.map((warning, index) => (
+                                {latestAssessment.result.warnings.map((warning, index) => (
                                   <li key={index}>{warning}</li>
                                 ))}
                               </ul>
@@ -730,10 +739,19 @@ export const Review = () => {
                             <div className="rounded-lg bg-green-50 border border-green-200 p-3 text-sm text-green-800">
                               <p className="font-medium">
                                 {text.reviewed}: {latestAssessment.reviewDecision}
-                                </p>
-                              {latestAssessment.reviewerNote && (
+                              </p>
+                              {latestAssessment.reviewDecision === 'OVERRIDDEN' &&
+                                latestAssessment.overrideOverall && (
+                                  <p className="mt-1">
+                                    <strong>
+                                      {isTamil ? 'வழக்கறிஞரின் முடிவு:' : 'Lawyer outcome:'}
+                                    </strong>{' '}
+                                    {latestAssessment.overrideOverall}
+                                  </p>
+                                )}
+                              {latestAssessment.reviewNote && (
                                 <p className="mt-1">
-                                  {latestAssessment.reviewerNote}
+                                  {latestAssessment.reviewNote}
                                 </p>
                               )}
                             </div>

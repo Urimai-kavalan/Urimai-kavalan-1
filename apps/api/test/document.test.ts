@@ -155,6 +155,26 @@ describe('Documents Routes', () => {
       });
     });
 
+    it('denies Lawyer uploads before processing the file', async () => {
+      Object.assign(mockUser, {
+        userId: 'lawyer-1',
+        role: 'LAWYER',
+        districtId: 'district-1',
+      });
+
+      const response = await request(app)
+        .post('/api/documents/case-1')
+        .field('documentType', 'FIR')
+        .attach('file', Buffer.from('%PDF-1.7\nLawyer upload'), {
+          filename: 'lawyer.pdf',
+          contentType: 'application/pdf',
+        });
+
+      expect(response.status).toBe(403);
+      expect(prisma.case.findUnique).not.toHaveBeenCalled();
+      expect(prisma.document.create).not.toHaveBeenCalled();
+    });
+
     it('uploads a valid PDF document', async () => {
       await fs.promises.mkdir(STORAGE_DIR, {
         recursive: true,
