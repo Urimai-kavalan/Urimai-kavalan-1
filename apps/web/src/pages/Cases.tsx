@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FileText, ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { useAuth } from '../context/useAuth';
@@ -10,7 +10,7 @@ interface CaseRecord {
   firNumber?: string | null;
   cnrNumber?: string | null;
   policeStation: string;
-  districtId: string;
+  districtId: string | null;
   status: string;
   createdAt: string;
   chargesheetFiledOn?: string | null;
@@ -54,18 +54,41 @@ export const Cases = () => {
   const isLawyer = user?.role === 'LAWYER';
   const isDistrictReviewer =
     user?.role === 'PLV' || user?.role === 'SYS_ADMIN';
+  const isSystemAdmin = user?.role === 'SYS_ADMIN';
 
   const [cases, setCases] = useState<CaseRecord[]>([]);
+  const [unassignedCases, setUnassignedCases] = useState<CaseRecord[]>([]);
+  const [assignableDistricts, setAssignableDistricts] = useState<string[]>([]);
+  const [assignmentDrafts, setAssignmentDrafts] = useState<Record<string, {
+    districtId: string;
+    verificationNote: string;
+    sourceReference: string;
+  }>>({});
+  const [assigningCase, setAssigningCase] = useState<string | null>(null);
+  const [assignmentError, setAssignmentError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [expandedCase, setExpandedCase] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const queueRefreshId = useRef(0);
 
   const casesEndpoint = isLawyer
     ? '/cases/assigned'
     : isDistrictReviewer
       ? '/cases'
       : '/cases/me';
+
+  const refreshUnassignedQueue = useCallback(async () => {
+    const requestId = ++queueRefreshId.current;
+    const queue = await fetchApi('/cases/unassigned', {
+      cache: 'no-store',
+    });
+
+    if (requestId === queueRefreshId.current) {
+      setUnassignedCases(queue.cases || []);
+      setAssignableDistricts(queue.districts || []);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -80,6 +103,8 @@ export const Cases = () => {
         if (active) {
           setCases(data.cases || []);
         }
+
+        if (isSystemAdmin) await refreshUnassignedQueue();
       } catch (err: unknown) {
         if (active) {
           setError(
@@ -89,6 +114,10 @@ export const Cases = () => {
                 ? 'வழக்குகளைப் பெற முடியவில்லை'
                 : 'Unable to load cases'
           );
+          if (isSystemAdmin) {
+            setUnassignedCases([]);
+            setAssignableDistricts([]);
+          }
         }
       } finally {
         if (active) setLoading(false);
@@ -100,7 +129,44 @@ export const Cases = () => {
     return () => {
       active = false;
     };
-  }, [user, casesEndpoint, isTamil]);
+  }, [user, casesEndpoint, isTamil, isSystemAdmin, refreshUnassignedQueue]);
+
+  useEffect(() => {
+    if (!isSystemAdmin) return;
+
+    let active = true;
+    const refreshQueue = async () => {
+      try {
+        await refreshUnassignedQueue();
+      } catch (err) {
+        if (active) {
+          queueRefreshId.current += 1;
+          setUnassignedCases([]);
+          setAssignableDistricts([]);
+          setAssignmentError(
+            err instanceof Error
+              ? err.message
+              : isTamil
+                ? 'ஒதுக்கப்படாத வழக்குகளைப் புதுப்பிக்க முடியவில்லை'
+                : 'Unable to refresh the unassigned case queue'
+          );
+        }
+      }
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refreshQueue();
+    };
+
+    window.addEventListener('focus', refreshQueue);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+
+    return () => {
+      active = false;
+      queueRefreshId.current += 1;
+      window.removeEventListener('focus', refreshQueue);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [isSystemAdmin, isTamil, refreshUnassignedQueue]);
 
   const formatDate = (date?: string | null) => {
     if (!date) return '—';
@@ -130,6 +196,79 @@ export const Cases = () => {
     };
 
     return labels[status]?.[isTamil ? 'ta' : 'en'] || status;
+  };
+
+  const getJurisdictionPendingLabel = () =>
+    isTamil ? 'அதிகார வரம்பு சரிபார்ப்பு நிலுவையில்' : 'Pending jurisdiction verification';
+
+  const updateAssignmentDraft = (
+    caseId: string,
+    field: 'districtId' | 'verificationNote' | 'sourceReference',
+    value: string
+  ) => {
+    setAssignmentDrafts((current) => ({
+      ...current,
+      [caseId]: {
+        ...(current[caseId] || {
+          districtId: '',
+          verificationNote: '',
+          sourceReference: '',
+        }),
+        [field]: value,
+      },
+    }));
+  };
+
+  const assignJurisdiction = async (caseItem: CaseRecord) => {
+    const draft = assignmentDrafts[caseItem.id];
+    if (!draft) return;
+
+    setAssignmentError('');
+    setAssigningCase(caseItem.id);
+
+    try {
+      const response = await fetchApi(`/cases/${caseItem.id}/jurisdiction`, {
+        method: 'POST',
+        body: JSON.stringify(draft),
+      });
+
+      setUnassignedCases((current) =>
+        current.filter((item) => item.id !== caseItem.id)
+      );
+      setCases((current) =>
+        current.map((item) =>
+          item.id === caseItem.id ? { ...item, ...response.case } : item
+        )
+      );
+      setAssignmentDrafts((current) => {
+        const next = { ...current };
+        delete next[caseItem.id];
+        return next;
+      });
+
+      try {
+        await refreshUnassignedQueue();
+      } catch (err) {
+        queueRefreshId.current += 1;
+        setUnassignedCases([]);
+        setAssignableDistricts([]);
+        setAssignmentError(
+          err instanceof Error
+            ? `Assignment succeeded, but the queue refresh failed: ${err.message}`
+            : 'Assignment succeeded, but the queue refresh failed. Reload the page.'
+        );
+      }
+    } catch (err) {
+      setAssignmentError(
+        err instanceof Error
+          ? err.message
+          : isTamil
+            ? 'அதிகார வரம்பை ஒதுக்க முடியவில்லை'
+            : 'Unable to assign jurisdiction'
+      );
+    } finally {
+      setAssigningCase(null);
+    }
   };
 
   const filteredCases = cases.filter((caseItem) => {
@@ -197,6 +336,119 @@ export const Cases = () => {
         >
           {error}
         </div>
+      )}
+
+      {isSystemAdmin && (
+        <section className="space-y-4" aria-labelledby="jurisdiction-queue-heading">
+          <div>
+            <h2 id="jurisdiction-queue-heading" className="text-xl font-semibold text-primary">
+              {isTamil ? 'அதிகார வரம்பு சரிபார்ப்பு வரிசை' : 'Unassigned Jurisdiction Queue'}
+            </h2>
+            <p className="text-sm text-text-secondary mt-1">
+              {isTamil
+                ? 'அதிகாரப்பூர்வ ஆதாரத்தைச் சரிபார்த்த பிறகே மாவட்டத்தை ஒதுக்கவும்.'
+                : 'Assign a district only after checking an official source.'}
+            </p>
+          </div>
+
+          {assignmentError && (
+            <div role="alert" className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-4">
+              {assignmentError}
+            </div>
+          )}
+
+          {unassignedCases.length === 0 ? (
+            <p className="bg-white border rounded-xl p-5 text-text-secondary">
+              {isTamil ? 'ஒதுக்கப்படாத வழக்குகள் இல்லை.' : 'No unassigned cases.'}
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {unassignedCases.map((caseItem) => {
+                const draft = assignmentDrafts[caseItem.id] || {
+                  districtId: '',
+                  verificationNote: '',
+                  sourceReference: '',
+                };
+
+                return (
+                  <article key={caseItem.id} className="bg-white border rounded-xl p-5 space-y-4">
+                    <div className="text-sm space-y-1">
+                      <p><strong>Case ID:</strong> {caseItem.id}</p>
+                      <p><strong>Police station:</strong> {caseItem.policeStation}</p>
+                      <p><strong>FIR:</strong> {caseItem.firNumber || '—'}</p>
+                      <p><strong>Applicant:</strong> {caseItem.family?.phoneNumber || '—'}</p>
+                    </div>
+
+                    <form
+                      className="grid gap-3 md:grid-cols-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void assignJurisdiction(caseItem);
+                      }}
+                    >
+                      <label className="text-sm font-medium">
+                        {isTamil ? 'ஒதுக்க வேண்டிய மாவட்டம்' : 'Assign district'}
+                        <select
+                          required
+                          value={draft.districtId}
+                          onChange={(event) =>
+                            updateAssignmentDraft(caseItem.id, 'districtId', event.target.value)
+                          }
+                          className="mt-1 w-full border rounded-lg p-3 bg-white"
+                        >
+                          <option value="">
+                            {isTamil ? 'மாவட்டத்தைத் தேர்ந்தெடுக்கவும்' : 'Select a district'}
+                          </option>
+                          {assignableDistricts.map((districtId) => (
+                            <option key={districtId} value={districtId}>{districtId}</option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="text-sm font-medium">
+                        {isTamil ? 'சரிபார்ப்பு ஆதாரக் குறிப்பு' : 'Verification source reference'}
+                        <input
+                          required
+                          minLength={3}
+                          value={draft.sourceReference}
+                          onChange={(event) =>
+                            updateAssignmentDraft(caseItem.id, 'sourceReference', event.target.value)
+                          }
+                          className="mt-1 w-full border rounded-lg p-3"
+                          placeholder="FIR / document reference"
+                        />
+                      </label>
+
+                      <label className="text-sm font-medium md:col-span-2">
+                        {isTamil ? 'சரிபார்ப்பு குறிப்பு' : 'Verification note'}
+                        <textarea
+                          required
+                          minLength={20}
+                          value={draft.verificationNote}
+                          onChange={(event) =>
+                            updateAssignmentDraft(caseItem.id, 'verificationNote', event.target.value)
+                          }
+                          className="mt-1 w-full border rounded-lg p-3"
+                          rows={3}
+                        />
+                      </label>
+
+                      <button
+                        type="submit"
+                        disabled={assigningCase === caseItem.id || assignableDistricts.length === 0}
+                        className="btn-primary disabled:opacity-50 md:col-span-2"
+                      >
+                        {assigningCase === caseItem.id
+                          ? (isTamil ? 'ஒதுக்குகிறது...' : 'Assigning...')
+                          : (isTamil ? 'மாவட்டத்தைச் சரிபார்த்து ஒதுக்கவும்' : 'Verify and Assign District')}
+                      </button>
+                    </form>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       <div className="relative">
@@ -281,7 +533,9 @@ export const Cases = () => {
                     </div>
 
                     <span className="inline-flex self-start rounded-full bg-blue-50 text-blue-700 px-3 py-1 text-sm">
-                      {getStatusLabel(caseItem.status)}
+                      {caseItem.districtId
+                        ? getStatusLabel(caseItem.status)
+                        : getJurisdictionPendingLabel()}
                     </span>
                   </div>
 
@@ -290,7 +544,9 @@ export const Cases = () => {
                       <p className="text-text-secondary">
                         {isTamil ? 'மாவட்டம்' : 'District'}
                       </p>
-                      <p className="font-medium mt-1">{caseItem.districtId}</p>
+                      <p className="font-medium mt-1">
+                        {caseItem.districtId || getJurisdictionPendingLabel()}
+                      </p>
                     </div>
 
                     <div>
@@ -345,7 +601,10 @@ export const Cases = () => {
                         <p><strong>FIR:</strong> {caseItem.firNumber || '—'}</p>
                         <p><strong>CNR:</strong> {caseItem.cnrNumber || '—'}</p>
                         <p><strong>Police Station:</strong> {caseItem.policeStation}</p>
-                        <p><strong>District:</strong> {caseItem.districtId}</p>
+                        <p>
+                          <strong>District:</strong>{' '}
+                          {caseItem.districtId || getJurisdictionPendingLabel()}
+                        </p>
                         <p>
                           <strong>Chargesheet Filed:</strong>{' '}
                           {formatDate(caseItem.chargesheetFiledOn)}

@@ -24,11 +24,9 @@ const emptyOffence = (): OffenceForm => ({
 const TEXT = {
   en: {
     title: 'Register Case',
-    subtitle: 'Enter the case details below.',
+    subtitle: 'Enter the case details below. Jurisdiction will be verified after submission.',
     policeStation: 'Police Station',
     stationPlaceholder: 'Enter police station',
-    district: 'District ID',
-    districtHint: 'Enter the district ID configured by the project.',
     fir: 'FIR Number',
     cnr: 'CNR Number',
     optional: 'Optional',
@@ -53,17 +51,15 @@ const TEXT = {
     remove: 'Remove',
     submit: 'Submit Case',
     submitting: 'Submitting...',
-    success: 'Case registered successfully!',
+    success: 'Case registered successfully. Jurisdiction verification is pending.',
     failed: 'Unable to register case.',
     viewCases: 'View My Cases',
   },
   ta: {
     title: 'வழக்கைப் பதிவு செய்க',
-    subtitle: 'கீழே உள்ள வழக்கு விவரங்களை உள்ளிடவும்.',
+    subtitle: 'கீழே உள்ள வழக்கு விவரங்களை உள்ளிடவும். சமர்ப்பித்த பிறகு வழக்கின் அதிகார வரம்பு சரிபார்க்கப்படும்.',
     policeStation: 'காவல் நிலையம்',
     stationPlaceholder: 'காவல் நிலையத்தின் பெயர்',
-    district: 'மாவட்ட ID',
-    districtHint: 'உங்கள் மாவட்டத்திற்கான சரியான ID-ஐ உள்ளிடவும்.',
     fir: 'FIR எண்',
     cnr: 'CNR எண்',
     optional: 'விருப்பம்',
@@ -88,7 +84,7 @@ const TEXT = {
     remove: 'நீக்கு',
     submit: 'வழக்கைப் பதிவு செய்',
     submitting: 'பதிவு செய்கிறது...',
-    success: 'வழக்கு வெற்றிகரமாக பதிவு செய்யப்பட்டது!',
+    success: 'வழக்கு பதிவு செய்யப்பட்டது. அதிகார வரம்பு சரிபார்ப்பு நிலுவையில் உள்ளது.',
     failed: 'வழக்கைப் பதிவு செய்ய முடியவில்லை.',
     viewCases: 'வழக்குகளைக் காண்க',
   },
@@ -101,7 +97,6 @@ export const RegisterCase: React.FC = () => {
   const text = TEXT[lang];
 
   const [policeStation, setPoliceStation] = useState('');
-  const [districtId, setDistrictId] = useState('chennai-01');
   const [firNumber, setFirNumber] = useState('');
   const [cnrNumber, setCnrNumber] = useState('');
 
@@ -154,7 +149,6 @@ export const RegisterCase: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({
           policeStation: policeStation.trim(),
-          districtId: districtId.trim(),
           firNumber: firNumber.trim() || undefined,
           cnrNumber: cnrNumber.trim() || undefined,
           chargesheetFiledOn: chargesheetDate || undefined,
@@ -207,19 +201,6 @@ export const RegisterCase: React.FC = () => {
             className="w-full border rounded-lg p-3"
             placeholder={text.stationPlaceholder}
           />
-        </div>
-
-        <div>
-          <label className="block font-medium mb-2">{text.district} *</label>
-          <input
-            type="text"
-            value={districtId}
-            onChange={(e) => setDistrictId(e.target.value)}
-            required
-            className="w-full border rounded-lg p-3"
-            placeholder="chennai-01"
-          />
-          <p className="text-sm text-text-secondary mt-1">{text.districtHint}</p>
         </div>
 
         <div>

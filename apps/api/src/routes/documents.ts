@@ -64,7 +64,10 @@ const canAccessCase = async (
   }
 
   if (user.role === Role.LAWYER) {
-    return caseRecord.assignedLawyerId === user.userId;
+    return (
+      caseRecord.districtId !== null &&
+      caseRecord.assignedLawyerId === user.userId
+    );
   }
 
   if (user.role === Role.PLV) {
@@ -487,6 +490,7 @@ router.get(
 
       const isAssignedLawyer =
         user.role === Role.LAWYER &&
+        document.caseRecord.districtId !== null &&
         document.caseRecord.assignedLawyerId === user.userId;
 
       const isPLV =

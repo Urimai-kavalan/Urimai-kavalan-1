@@ -6,6 +6,8 @@ vi.mock('../src/db/prisma', () => {
   const prisma: any = {
     user: {
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
     },
@@ -15,6 +17,7 @@ vi.mock('../src/db/prisma', () => {
       findFirst: vi.fn(),
       findUnique: vi.fn(),
       create: vi.fn(),
+      updateMany: vi.fn(),
     },
 
     document: {

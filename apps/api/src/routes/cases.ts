@@ -7,7 +7,8 @@ import {
 import { validateRequest } from '../middleware/validate';
 import {
   caseIntakeSchema,
-  eligibilityReviewSchema
+  eligibilityReviewSchema,
+  jurisdictionAssignmentSchema
 } from '@urimai/validation';
 import {
   assessEligibility,
@@ -143,7 +144,6 @@ router.post(
 
       const {
         policeStation,
-        districtId,
         firNumber,
         cnrNumber,
         chargesheetFiledOn,
@@ -153,7 +153,7 @@ router.post(
       const newCase = await prisma.case.create({
         data: {
           policeStation,
-          districtId,
+          districtId: null,
           firNumber,
           cnrNumber,
           chargesheetFiledOn,
@@ -176,7 +176,8 @@ router.post(
               eventType: 'CASE_CREATED',
               actorId: userId,
               details: {
-                method: 'app_intake'
+                method: 'app_intake',
+                jurisdictionStatus: 'PENDING'
               }
             }
           }
@@ -199,6 +200,170 @@ router.post(
       return res.status(500).json({
         error: 'Internal server error'
       });
+    }
+  }
+);
+
+router.get(
+  '/unassigned',
+  requireAuth,
+  requireRole([Role.SYS_ADMIN]),
+  async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const [cases, plvAccounts] = await Promise.all([
+        prisma.case.findMany({
+          where: {
+            districtId: null,
+            status: 'NEW'
+          },
+          include: {
+            family: {
+              select: {
+                id: true,
+                phoneNumber: true
+              }
+            },
+            documents: {
+              select: {
+                id: true,
+                documentType: true,
+                isVerified: true,
+                uploadedAt: true
+              },
+              orderBy: {
+                uploadedAt: 'desc'
+              }
+            },
+            accused: {
+              include: {
+                offences: true
+              }
+            }
+          },
+          orderBy: {
+            createdAt: 'asc'
+          }
+        }),
+        prisma.user.findMany({
+          where: {
+            role: Role.PLV,
+            isActive: true,
+            districtId: { not: null }
+          },
+          select: {
+            districtId: true
+          },
+          distinct: ['districtId'],
+          orderBy: {
+            districtId: 'asc'
+          }
+        })
+      ]);
+
+      const districts = plvAccounts
+        .map((account) => account.districtId)
+        .filter((districtId): districtId is string => districtId !== null);
+
+      return res.json({ cases, districts });
+    } catch (error) {
+      return next(error);
+    }
+  }
+);
+
+router.post(
+  '/:id/jurisdiction',
+  requireAuth,
+  requireRole([Role.SYS_ADMIN]),
+  validateRequest(jurisdictionAssignmentSchema),
+  async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ) => {
+    try {
+      const { districtId, verificationNote, sourceReference } = req.body;
+      const configuredDistrict = await prisma.user.findFirst({
+        where: {
+          role: Role.PLV,
+          isActive: true,
+          districtId
+        },
+        select: {
+          id: true
+        }
+      });
+
+      if (!configuredDistrict) {
+        return res.status(400).json({
+          error: 'Unknown district'
+        });
+      }
+
+      const assignment = await prisma.$transaction(async (tx) => {
+        const updated = await tx.case.updateMany({
+          where: {
+            id: param(req.params.id),
+            districtId: null,
+            status: 'NEW'
+          },
+          data: {
+            districtId,
+            status: 'PENDING_VERIFICATION'
+          }
+        });
+
+        if (updated.count === 0) {
+          const existing = await tx.case.findUnique({
+            where: { id: param(req.params.id) },
+            select: { id: true }
+          });
+
+          return {
+            kind: existing ? 'conflict' as const : 'not_found' as const
+          };
+        }
+
+        await tx.caseEvent.create({
+          data: {
+            caseId: param(req.params.id),
+            eventType: 'DISTRICT_ASSIGNED',
+            actorId: req.user!.userId,
+            details: toJson({
+              districtId,
+              verificationNote,
+              sourceReference
+            })
+          }
+        });
+
+        return {
+          kind: 'assigned' as const
+        };
+      });
+
+      if (assignment.kind === 'not_found') {
+        return res.status(404).json({
+          error: 'Case not found'
+        });
+      }
+
+      if (assignment.kind === 'conflict') {
+        return res.status(409).json({
+          error: 'Case already has a district assignment or is not awaiting jurisdiction verification'
+        });
+      }
+
+      return res.json({
+        message: 'Case district assigned successfully',
+        case: {
+          id: param(req.params.id),
+          districtId,
+          status: 'PENDING_VERIFICATION'
+        }
+      });
+    } catch (error) {
+      return next(error);
     }
   }
 );

@@ -8,12 +8,13 @@ interface CaseItem {
 id: string;
 firNumber?: string;
 policeStation?: string;
+districtId?: string | null;
 status?: string;
 createdAt?: string;
 }
 
 export const Dashboard: React.FC = () => {
-const { t } = useLanguage();
+const { t, lang } = useLanguage();
 
 const [cases, setCases] = useState<CaseItem[]>([]);
 const [loading, setLoading] = useState(true);
@@ -127,7 +128,11 @@ return (
           >
             <div className="flex justify-between items-start mb-2">
               <span className="text-xs font-bold px-2 py-1 bg-warning-bg text-warning-text rounded-full">
-                {caseRecord.status || t('dashboard.status_pending')}
+                {caseRecord.districtId == null
+                  ? lang === 'ta'
+                    ? 'அதிகார வரம்பு சரிபார்ப்பு நிலுவையில்'
+                    : 'Pending jurisdiction verification'
+                  : caseRecord.status || t('dashboard.status_pending')}
               </span>
 
               <span className="text-text-muted text-xs">

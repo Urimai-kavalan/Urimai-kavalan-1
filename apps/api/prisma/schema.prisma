@@ -70,7 +70,7 @@ model Case {
   cnrNumber          String?
   firNumber          String?
   policeStation      String
-  districtId         String
+  districtId         String?
   status             CaseStatus @default(NEW)
   chargesheetFiledOn DateTime?
   familyId           String

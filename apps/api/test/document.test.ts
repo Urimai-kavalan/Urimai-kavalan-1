@@ -84,9 +84,81 @@ describe('Documents Routes', () => {
         familyId: 'another-user',
         districtId: 'district-1',
       });
-
       const response = await request(app)
         .get('/api/documents/case-2');
+
+      expect(response.status).toBe(403);
+      expect(prisma.document.findMany).not.toHaveBeenCalled();
+    });
+
+    it('allows the case owner to list documents before district assignment', async () => {
+      (prisma.case.findUnique as any).mockResolvedValue({
+        id: 'case-unassigned',
+        familyId: 'citizen-1',
+        districtId: null,
+      });
+      (prisma.document.findMany as any).mockResolvedValue([]);
+
+      const response = await request(app)
+        .get('/api/documents/case-unassigned');
+
+      expect(response.status).toBe(200);
+      expect(prisma.document.findMany).toHaveBeenCalled();
+    });
+
+    it('allows a Family owner to list documents before district assignment', async () => {
+      Object.assign(mockUser, {
+        userId: 'family-1',
+        role: 'FAMILY',
+      });
+      (prisma.case.findUnique as any).mockResolvedValue({
+        id: 'case-unassigned',
+        familyId: 'family-1',
+        districtId: null,
+      });
+      (prisma.document.findMany as any).mockResolvedValue([]);
+
+      const response = await request(app)
+        .get('/api/documents/case-unassigned');
+
+      expect(response.status).toBe(200);
+      expect(prisma.document.findMany).toHaveBeenCalled();
+    });
+
+    it('denies a PLV access to documents before district assignment', async () => {
+      Object.assign(mockUser, {
+        userId: 'plv-1',
+        role: 'PLV',
+        districtId: 'district-1',
+      });
+      (prisma.case.findUnique as any).mockResolvedValue({
+        id: 'case-unassigned',
+        familyId: 'citizen-1',
+        districtId: null,
+      });
+
+      const response = await request(app)
+        .get('/api/documents/case-unassigned');
+
+      expect(response.status).toBe(403);
+      expect(prisma.document.findMany).not.toHaveBeenCalled();
+    });
+
+    it('denies Lawyer document access to a case without a verified district', async () => {
+      Object.assign(mockUser, {
+        userId: 'lawyer-1',
+        role: 'LAWYER',
+        districtId: 'district-1',
+      });
+      (prisma.case.findUnique as any).mockResolvedValue({
+        id: 'case-unassigned',
+        familyId: 'citizen-1',
+        districtId: null,
+        assignedLawyerId: 'lawyer-1',
+      });
+
+      const response = await request(app)
+        .get('/api/documents/case-unassigned');
 
       expect(response.status).toBe(403);
       expect(prisma.document.findMany).not.toHaveBeenCalled();
@@ -178,6 +250,12 @@ describe('Documents Routes', () => {
     it('uploads a valid PDF document', async () => {
       await fs.promises.mkdir(STORAGE_DIR, {
         recursive: true,
+      });
+
+      (prisma.case.findUnique as any).mockResolvedValue({
+        id: 'case-1',
+        familyId: 'citizen-1',
+        districtId: null,
       });
 
       const existingFiles = new Set(
@@ -520,7 +598,7 @@ describe('Documents Routes', () => {
         caseRecord: {
           id: 'case-1',
           familyId: 'citizen-1',
-          districtId: 'district-1',
+          districtId: null,
         },
       });
 
@@ -553,9 +631,32 @@ describe('Documents Routes', () => {
           districtId: 'district-1',
         },
       });
-
       const response = await request(app)
         .get('/api/documents/doc-private/download');
+
+      expect(response.status).toBe(403);
+    });
+
+    it('denies Lawyer download access to an unassigned case', async () => {
+      Object.assign(mockUser, {
+        userId: 'lawyer-1',
+        role: 'LAWYER',
+        districtId: 'district-1',
+      });
+      (prisma.document.findFirst as any).mockResolvedValue({
+        id: 'doc-unassigned',
+        fileUrl: 'private.pdf',
+        documentType: 'FIR',
+        caseRecord: {
+          id: 'case-unassigned',
+          familyId: 'citizen-1',
+          districtId: null,
+          assignedLawyerId: 'lawyer-1',
+        },
+      });
+
+      const response = await request(app)
+        .get('/api/documents/doc-unassigned/download');
 
       expect(response.status).toBe(403);
     });

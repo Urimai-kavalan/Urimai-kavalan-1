@@ -35,12 +35,18 @@ export const accusedSchema = z.object({
 
 export const caseIntakeSchema = z.object({
   policeStation: z.string().min(1, 'Police station is required'),
-  districtId: z.string().min(1, 'District ID is required'),
+  districtId: z.never().optional(),
   firNumber: z.string().optional(),
   cnrNumber: z.string().optional(),
   chargesheetFiledOn: z.coerce.date().optional(),
   accused: accusedSchema.optional(),
 });
+
+export const jurisdictionAssignmentSchema = z.object({
+  districtId: z.string().trim().min(1).max(100),
+  verificationNote: z.string().trim().min(20).max(2000),
+  sourceReference: z.string().trim().min(3).max(250),
+}).strict();
 
 export const aiOverrideSchema = z.object({
   caseId: z.string().uuid(),
